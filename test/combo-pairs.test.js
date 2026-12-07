@@ -4,9 +4,8 @@ import {
   comboPairKind,
   isComboPair,
   comboGapsToLockCount,
-  comboDeductionEm,
-  comboRunInternalDeductionEm,
 } from '../src/katsuji/modules/process/typeset-rules.js';
+import { comboDeductionEm, comboRunInternalDeductionEm } from './support/legacy-line-width.js';
 
 describe('第 4 步 连写判定', function () {
   it('4.2 后有空 + 后有空：。」中间一条缝，锁这一条', function () {

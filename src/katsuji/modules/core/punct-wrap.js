@@ -76,24 +76,24 @@ function nowrapHasFollowingChar(wrap) {
 
 function appendFollowingCharToNowrap(wrap, doc) {
   var n = wrap.nextSibling;
-  while (n && n.nodeType === 1 && n.classList && n.classList.contains('ts-gap')) {
+  while (n && n.classList && n.classList.contains('ts-gap')) n = n.nextSibling;
+  if (!n) return false;
+  var text = n.textContent || '';
+  var ch = text && String.fromCodePoint(text.codePointAt(0));
+  var singleText = n.nodeType === 3 && ch;
+  var atomicElement = n.nodeType === 1 && n.tagName !== 'BR' &&
+    !n.hasAttribute('data-ts-line-start-nowrap') &&
+    (n.tagName === 'RUBY' || n.hasAttribute('data-ts-none-run') || (ch && text.length === ch.length));
+  if (!singleText && !atomicElement) return false;
+
+  while (wrap.nextSibling !== n) wrap.appendChild(wrap.nextSibling);
+  if (singleText && text.length > ch.length) {
+    wrap.appendChild(doc.createTextNode(ch));
+    n.nodeValue = text.slice(ch.length);
+  } else {
     wrap.appendChild(n);
-    n = wrap.nextSibling;
   }
-  if (!n) return;
-  if (n.nodeType === 3 && n.nodeValue) {
-    if (n.nodeValue.length === 1) {
-      wrap.appendChild(n);
-    } else {
-      var rest = n.nodeValue.slice(1);
-      wrap.appendChild(doc.createTextNode(n.nodeValue.charAt(0)));
-      n.nodeValue = rest;
-    }
-    return;
-  }
-  if (n.nodeType === 1 && n.getAttribute && n.getAttribute('data-ts-line-start-nowrap') !== '1') {
-    wrap.appendChild(n);
-  }
+  return true;
 }
 
 /** 和后面第一个字绑进 inline-block：0 宽左挂盒不能单独被软折抽回上一行 */
@@ -104,16 +104,16 @@ export function glueLineStartOpenToNext(charEl) {
   var wrap = charEl.parentElement;
   if (wrap && wrap.getAttribute('data-ts-line-start-nowrap') === '1') {
     applyLineStartNowrapStyle(wrap);
-    if (!nowrapHasFollowingChar(wrap)) appendFollowingCharToNowrap(wrap, doc);
-    return wrap;
+    return nowrapHasFollowingChar(wrap) || appendFollowingCharToNowrap(wrap, doc) ? wrap : null;
   }
   wrap = doc.createElement('span');
   wrap.setAttribute('data-ts-line-start-nowrap', '1');
   applyLineStartNowrapStyle(wrap);
   charEl.parentNode.insertBefore(wrap, charEl);
   wrap.appendChild(charEl);
-  appendFollowingCharToNowrap(wrap, doc);
-  return wrap;
+  if (appendFollowingCharToNowrap(wrap, doc)) return wrap;
+  wrap.parentNode.replaceChild(charEl, wrap);
+  return null;
 }
 
 function wrapCharInHalfSpan(item, className, dataAttr) {
@@ -133,13 +133,13 @@ function wrapCharInHalfSpan(item, className, dataAttr) {
   span.textContent = ch;
 
   var tv = node.nodeValue;
-  if (tv.length === 1 && offset === 0) {
+  if (tv.length === ch.length && offset === 0) {
     node.parentNode.replaceChild(span, node);
     return span;
   }
   if (offset < 0 || offset >= tv.length) return false;
   var before = tv.slice(0, offset);
-  var after = tv.slice(offset + 1);
+  var after = tv.slice(offset + ch.length);
   var frag = doc.createDocumentFragment();
   if (before) frag.appendChild(doc.createTextNode(before));
   frag.appendChild(span);

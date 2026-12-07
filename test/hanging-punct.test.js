@@ -8,10 +8,10 @@ import {
   hangingPadPlan,
   nextHangPadEm,
   lineMaxEm,
-  computeLineEndBases,
   hangAmountsEm,
   lineStepPlan,
 } from '../src/katsuji/modules/process/typeset-rules.js';
+import { computeLineEndBases } from './support/legacy-line-width.js';
 
 describe('悬挂选项', function () {
   it('无参 / 未开：没有字是可悬挂', function () {

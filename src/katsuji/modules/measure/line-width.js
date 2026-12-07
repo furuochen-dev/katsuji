@@ -21,7 +21,7 @@ import {
   lineCharsFromItems,
   getItemRect,
 } from './paragraph-items.js';
-import { lineGapPmSumsPx } from './gap-padding-margin.js';
+import { gapPmPx, lineGapPmSumsPx } from './gap-padding-margin.js';
 import {
   hangAmountsEm,
   decideHangStrategy,
@@ -37,7 +37,6 @@ import {
   rubyHasJukugoAttr,
   rubyPairs,
   probeJukugoRunWidthPx,
-  jukugoRubiesOnLine,
   contiguousJukugoRunOnLine,
 } from '../core/jukugo.js';
 
@@ -77,7 +76,7 @@ function halfEmSpanLayoutPx(span, emPx, glyphPx) {
     return 0;
   }
   if (span.classList.contains('ts-half-punct')) {
-    return 0.5 * emPx;
+    return 0.5 * getBlockEmPx(span);
   }
   if (span.classList.contains('ts-line-end-half')) {
     var marPx = span.style.getPropertyValue(HANG_START_MAR)
@@ -88,40 +87,33 @@ function halfEmSpanLayoutPx(span, emPx, glyphPx) {
   return glyphPx;
 }
 
-function measureCharGlyphWidthPx(item, emPx, vertical) {
-  var w = rectInline(getItemRect(item), vertical);
-  if (w > 0) return w;
-  if (item && isLayoutWhitespace(item.ch)) return 0;
-  return emPx;
+function measureCharGlyphWidthPx(item, vertical) {
+  return rectInline(getItemRect(item), vertical);
 }
 
 /** 连续正文（不含缝）首字→末字一条 Range；避免逐字累加在 WebKit 上虚高。 */
-function measureCharRunWidthPx(firstItem, lastItem, emPx, vertical) {
+function measureCharRunWidthPx(firstItem, lastItem, vertical) {
   if (!firstItem || firstItem.type !== 'char') return 0;
   if (!lastItem || lastItem.type !== 'char') lastItem = firstItem;
   if (firstItem === lastItem || (firstItem.node === lastItem.node && firstItem.offset === lastItem.offset)) {
-    return measureCharGlyphWidthPx(firstItem, emPx, vertical);
+    return measureCharGlyphWidthPx(firstItem, vertical);
   }
   var documentRef = firstItem.node.ownerDocument;
   if (!documentRef || !documentRef.createRange) {
-    return measureCharGlyphWidthPx(firstItem, emPx, vertical);
+    return measureCharGlyphWidthPx(firstItem, vertical);
   }
   var range = documentRef.createRange();
   range.setStart(firstItem.node, firstItem.offset);
-  range.setEnd(lastItem.node, lastItem.offset + 1);
-  var w = rectInline(range.getBoundingClientRect(), vertical);
-  if (w > 0) return w;
-  return (
-    measureCharGlyphWidthPx(firstItem, emPx, vertical) +
-    (lastItem === firstItem ? 0 : measureCharGlyphWidthPx(lastItem, emPx, vertical))
-  );
+  range.setEnd(lastItem.node, lastItem.offset + lastItem.ch.length);
+  return rectInline(range.getBoundingClientRect(), vertical);
 }
 
-function measureHalfEmCharAdjustPx(items, startIndex, endIndex, emPx, vertical) {
+function measureHalfEmCharAdjustPx(items, startIndex, endIndex, emPx, vertical, halfBoxes) {
   var total = 0;
   var spanSeen = [];
   for (var i = startIndex; i <= endIndex && i < items.length; i++) {
     if (items[i].type !== 'char') continue;
+    if (halfBoxes && halfBoxes.has(i)) continue;
     var span = charItemHalfSpanEl(items[i]);
     if (!span) continue;
     if (spanSeen.indexOf(span) >= 0) continue;
@@ -130,10 +122,10 @@ function measureHalfEmCharAdjustPx(items, startIndex, endIndex, emPx, vertical) 
     for (var j = startIndex; j <= endIndex && j < items.length; j++) {
       if (items[j].type !== 'char') continue;
       if (charItemHalfSpanEl(items[j]) !== span) continue;
-      glyphPx += measureCharGlyphWidthPx(items[j], emPx, vertical);
+      glyphPx += measureCharGlyphWidthPx(items[j], vertical);
     }
     var layoutW = halfEmSpanLayoutPx(span, emPx, glyphPx);
-    if (glyphPx > layoutW) total += glyphPx - layoutW;
+    total += glyphPx - layoutW;
   }
   return total;
 }
@@ -181,125 +173,7 @@ function jukugoRunWidthPx(rubies, sampleItem) {
   return probeJukugoRunWidthPx(rubies);
 }
 
-/** 抽/推一串：ruby 整簇按这一行盒宽计一次，其余一字 1em */
-export function runClusterGrossEm(items, idxs, emPx) {
-  var em = 0;
-  var rubySeen = [];
-  var name = jukugoName();
-  if (!(emPx > 0)) emPx = 1;
-  var start = idxs.length ? Math.min.apply(null, idxs) : 0;
-  var end = idxs.length ? Math.max.apply(null, idxs) : -1;
-  for (var i = 0; i < idxs.length; i++) {
-    var item = items[idxs[i]];
-    if (!item || item.type !== 'char') continue;
-    var ruby = charItemRubyEl(item);
-    if (ruby) {
-      var wrap = closestJukugoWrapper(ruby, name);
-      if (wrap || (rubyHasJukugoAttr(ruby, name) && rubyPairs(ruby).length >= 2)) {
-        var run = wrap
-          ? contiguousJukugoRunOnLine(ruby, items, start, end, charItemRubyEl, name)
-          : [ruby];
-        if (!run.length) run = [ruby];
-        if (run.some(function (r) { return rubySeen.indexOf(r) >= 0; })) continue;
-        for (var ri = 0; ri < run.length; ri++) rubySeen.push(run[ri]);
-        var jw = jukugoRunWidthPx(run, item);
-        em += jw > 0 ? jw / emPx : 1;
-        continue;
-      }
-      if (rubySeen.indexOf(ruby) >= 0) continue;
-      rubySeen.push(ruby);
-      var w = rubyFragmentWidthPx(ruby, item);
-      em += w > 0 ? w / emPx : 1;
-      continue;
-    }
-    em += 1;
-  }
-  return em;
-}
-
-export function jukugoPullDeltaEm(items, thisStart, thisEnd, pullIdxs, emPx) {
-  var name = jukugoName();
-  if (!(emPx > 0) || !pullIdxs || !pullIdxs.length) return 0;
-  var firstPull = items[pullIdxs[0]];
-  if (!firstPull || firstPull.type !== 'char') return 0;
-  var pullRuby = charItemRubyEl(firstPull);
-  if (!pullRuby) return 0;
-  var wrap = closestJukugoWrapper(pullRuby, name);
-  if (!wrap) return 0;
-  if (rubyHasJukugoAttr(pullRuby, name) && rubyPairs(pullRuby).length >= 2) return 0;
-  var extra = [];
-  for (var i = 0; i < pullIdxs.length; i++) {
-    var pr = charItemRubyEl(items[pullIdxs[i]]);
-    if (!pr || closestJukugoWrapper(pr, name) !== wrap) continue;
-    if (extra.indexOf(pr) >= 0) continue;
-    extra.push(pr);
-  }
-  if (!extra.length) return 0;
-  var prefix = contiguousJukugoRunOnLine(extra[0], items, thisStart, thisEnd, charItemRubyEl, name);
-  if (!prefix.length) {
-    var onLine = jukugoRubiesOnLine(wrap, items, thisStart, thisEnd, charItemRubyEl, name);
-    var node = extra[0].previousSibling;
-    while (node) {
-      if (isLineGapOrWs(node)) {
-        node = node.previousSibling;
-        continue;
-      }
-      if (node.nodeType === 1 && onLine.indexOf(node) >= 0) {
-        prefix.unshift(node);
-        node = node.previousSibling;
-        continue;
-      }
-      break;
-    }
-  }
-  if (!prefix.length) return 0;
-  var before = jukugoRunWidthPx(prefix, firstPull);
-  var after = jukugoRunWidthPx(prefix.concat(extra), firstPull);
-  var livePull = 0;
-  for (var e = 0; e < extra.length; e++) livePull += rubyFragmentWidthPx(extra[e], firstPull);
-  return (after - before - livePull) / emPx;
-}
-
-function isLineGapOrWs(node) {
-  if (!node) return false;
-  if (node.nodeType === 3) return !String(node.nodeValue || '').replace(/\s+/g, '');
-  if (node.nodeType !== 1) return true;
-  return !!(node.classList && node.classList.contains('ts-gap'));
-}
-
-export function jukugoPushDeltaEm(items, thisStart, thisEnd, pushIdxs, emPx) {
-  var name = jukugoName();
-  if (!(emPx > 0) || !pushIdxs || !pushIdxs.length) return 0;
-  var lastPush = items[pushIdxs[pushIdxs.length - 1]];
-  if (!lastPush || lastPush.type !== 'char') return 0;
-  var pushRuby = charItemRubyEl(lastPush);
-  if (!pushRuby) return 0;
-  var wrap = closestJukugoWrapper(pushRuby, name);
-  if (!wrap) return 0;
-  if (rubyHasJukugoAttr(pushRuby, name) && rubyPairs(pushRuby).length >= 2) return 0;
-  var extra = [];
-  for (var i = 0; i < pushIdxs.length; i++) {
-    var pr = charItemRubyEl(items[pushIdxs[i]]);
-    if (!pr || closestJukugoWrapper(pr, name) !== wrap) continue;
-    if (extra.indexOf(pr) >= 0) continue;
-    extra.push(pr);
-  }
-  if (!extra.length) return 0;
-  var onLine = contiguousJukugoRunOnLine(pushRuby, items, thisStart, thisEnd, charItemRubyEl, name);
-  if (!onLine.length) return 0;
-  var prefix = [];
-  for (var j = 0; j < onLine.length; j++) {
-    if (extra.indexOf(onLine[j]) < 0) prefix.push(onLine[j]);
-  }
-  if (!prefix.length) return 0;
-  var before = jukugoRunWidthPx(prefix, lastPush);
-  var after = jukugoRunWidthPx(prefix.concat(extra), lastPush);
-  var livePush = 0;
-  for (var e = 0; e < extra.length; e++) livePush += rubyFragmentWidthPx(extra[e], lastPush);
-  return (after - before - livePush) / emPx;
-}
-
-function measureLineCharsPx(items, startIndex, endIndex, vertical, emPx) {
+function measureLineCharsPx(items, startIndex, endIndex, vertical, projection) {
   var total = 0;
   var rubySeen = [];
   var name = jukugoName();
@@ -316,6 +190,12 @@ function measureLineCharsPx(items, startIndex, endIndex, vertical, emPx) {
       continue;
     }
     if (isLayoutWhitespace(item.ch)) {
+      i += 1;
+      continue;
+    }
+
+    if (projection && projection.halfBoxes.has(i)) {
+      total += projection.halfBoxes.get(i);
       i += 1;
       continue;
     }
@@ -347,7 +227,7 @@ function measureLineCharsPx(items, startIndex, endIndex, vertical, emPx) {
         if (items[i].type !== 'char') break;
         if (charItemHalfSpanEl(items[i]) !== half) break;
         if (!isLayoutWhitespace(items[i].ch)) {
-          total += measureCharGlyphWidthPx(items[i], emPx, vert);
+          total += measureCharGlyphWidthPx(items[i], vert);
         }
         i += 1;
       }
@@ -360,6 +240,7 @@ function measureLineCharsPx(items, startIndex, endIndex, vertical, emPx) {
     i += 1;
     while (i <= endIndex && i < items.length) {
       var next = items[i];
+      if (projection && (projection.lineHeads.has(i) || projection.halfBoxes.has(i))) break;
       if (next.type === 'gap' || next.type === 'br') break;
       if (next.type !== 'char') break;
       if (charItemRubyEl(next)) break;
@@ -367,19 +248,34 @@ function measureLineCharsPx(items, startIndex, endIndex, vertical, emPx) {
       if (!isLayoutWhitespace(next.ch)) last = next;
       i += 1;
     }
-    total += measureCharRunWidthPx(first, last, emPx, vert);
+    total += measureCharRunWidthPx(first, last, vert);
   }
   return total;
 }
 
 export { charItemRubyEl };
 
+/** 候选行仍在原 DOM 中。跨原行的正文分段量，熟语按候选范围探测合成盒。 */
+export function measureProjectedLineWidthPx(layout, startIndex, endIndex, halfBoxes, removedGaps) {
+  var items = layout.items;
+  var vertical = layout.flow.vertical;
+  var projection = { halfBoxes: halfBoxes, lineHeads: new Set(layout.heads) };
+  var charPx = measureLineCharsPx(items, startIndex, endIndex, vertical, projection);
+  var adjustment = measureHalfEmCharAdjustPx(items, startIndex, endIndex, layout.emPx, vertical, halfBoxes);
+  var gapPx = 0;
+  for (var i = startIndex; i <= endIndex; i++) {
+    var item = items[i];
+    if (item.type === 'gap' && !removedGaps.has(item.el)) gapPx += gapPmPx(item.el);
+  }
+  return charPx + gapPx - adjustment;
+}
+
 export function measureLineVisualMetricsPx(block, items, startIndex, endIndex) {
   var row = lineCharsFromItems(items, startIndex, endIndex);
   var gaps = lineGapPmSumsPx(items, startIndex, endIndex);
   var emPx = getBlockEmPx(block);
   var vertical = isVerticalWritingMode(block);
-  var charPx = measureLineCharsPx(items, startIndex, endIndex, vertical, emPx);
+  var charPx = measureLineCharsPx(items, startIndex, endIndex, vertical);
   var halfEmAdjustPx = measureHalfEmCharAdjustPx(items, startIndex, endIndex, emPx, vertical);
   return {
     text: row.text,
@@ -503,10 +399,10 @@ export function hangMarginEmPerGap(layout, startIndex, endIndex, marginOpts) {
   if (!layout) return none;
   var pullBaseEm = marginOpts.pullBaseEm != null ? marginOpts.pullBaseEm : 1;
   var pushBaseEm = marginOpts.pushBaseEm != null ? marginOpts.pushBaseEm : 1;
-  var lineEm = lineVisualWidthEm(layout, startIndex, endIndex);
+  var lineEm = marginOpts.lineEm ?? lineVisualWidthEm(layout, startIndex, endIndex);
   var maxEm = marginOpts.maxEm != null ? marginOpts.maxEm : layout.maxEm;
   if (marginOpts.maxEm == null && marginOpts.lineIndex != null) {
-    maxEm = blockLineMaxEm(layout, marginOpts.lineIndex);
+    maxEm = lineMaxEm(layout.maxEm, layout.indentEm || 0, marginOpts.lineIndex, layout.hangPadEm || 0, lineEm);
   }
   var amounts = hangAmountsEm(lineEm, maxEm, pullBaseEm, pushBaseEm);
   var pullAmountEm = amounts.pullAmountEm;

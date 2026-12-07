@@ -9,9 +9,11 @@ export function flattenParagraph(block) {
   function walk(node) {
     if (node.nodeType === Node.TEXT_NODE) {
       if (shouldSkipTextParent(node.parentElement)) return;
-      var tv = node.nodeValue;
-      for (var j = 0; j < tv.length; j++) {
-        items.push({ type: 'char', node: node, offset: j, ch: tv.charAt(j) });
+      // DOM Range 要 UTF-16 偏移，行项本身按码点计。
+      var offset = 0;
+      for (var ch of node.nodeValue) {
+        items.push({ type: 'char', node: node, offset: offset, ch: ch });
+        offset += ch.length;
       }
       return;
     }
@@ -87,14 +89,8 @@ export function getItemRect(item) {
     }
     var range = measureRange;
     range.setStart(item.node, item.offset);
-    range.setEnd(item.node, item.offset + 1);
-    var r = range.getBoundingClientRect();
-    if (r.width === 0 && r.height === 0) {
-      range.setStart(item.node, item.offset);
-      range.setEnd(item.node, Math.min(item.offset + 1, item.node.nodeValue.length));
-      r = range.getBoundingClientRect();
-    }
-    return r;
+    range.setEnd(item.node, item.offset + item.ch.length);
+    return range.getBoundingClientRect();
   }
   return item.el.getBoundingClientRect();
 }

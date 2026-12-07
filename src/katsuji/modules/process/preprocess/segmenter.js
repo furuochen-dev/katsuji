@@ -26,8 +26,7 @@ function markHalfGap(span, side) {
 function splitTextWithMarkers(text, documentRef) {
   var frag = documentRef.createDocumentFragment();
   var buf = '';
-  for (var i = 0; i < text.length; i++) {
-    var ch = text.charAt(i);
+  for (var ch of text) {
     var side = gapInsertSide(ch);
     if (side === 'before' || side === 'both') {
       if (buf) {
@@ -113,15 +112,16 @@ function prevNonWs(items, start) {
 function insertGapBesideChar(item, side, doc) {
   var node = item.node;
   var offset = item.offset;
+  var ch = item.ch;
   if (!node || !node.parentNode) return;
   var parent = node.parentNode;
   var span = doc.createElement('span');
   span.setAttribute('class', 'ts-gap');
   span.setAttribute('style', GAP_PAD + ': 0');
   if (side === 'before') span.setAttribute('data-ts-open-gap', '1');
-  if (gapInsertSide(item.ch) === 'both') span.setAttribute('data-ts-half-gap', '1');
+  if (gapInsertSide(ch) === 'both') span.setAttribute('data-ts-half-gap', '1');
   var tv = node.nodeValue || '';
-  if (node.nodeType === Node.TEXT_NODE && tv.length === 1 && offset === 0) {
+  if (node.nodeType === Node.TEXT_NODE && tv.length === ch.length && offset === 0) {
     if (side === 'after') parent.insertBefore(span, node.nextSibling);
     else parent.insertBefore(span, node);
     return;
@@ -132,8 +132,7 @@ function insertGapBesideChar(item, side, doc) {
     return;
   }
   var before = tv.slice(0, offset);
-  var ch = tv.charAt(offset);
-  var after = tv.slice(offset + 1);
+  var after = tv.slice(offset + ch.length);
   var frag = doc.createDocumentFragment();
   if (side === 'before') {
     if (before) frag.appendChild(doc.createTextNode(before));

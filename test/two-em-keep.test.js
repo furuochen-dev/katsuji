@@ -11,7 +11,8 @@ import {
   DEFAULT_TWO_EM_KEEP,
 } from '../src/katsuji/modules/text/punctuation-rules.js';
 import { applyPunctPreset } from '../src/katsuji/modules/core/punct-config.js';
-import { comboPairKind, comboDeductionEm } from '../src/katsuji/modules/process/typeset-rules.js';
+import { comboPairKind } from '../src/katsuji/modules/process/typeset-rules.js';
+import { comboDeductionEm } from './support/legacy-line-width.js';
 
 describe('两字一体：…… / ——', function () {
   it('只有省略号点和破折号进这张表', function () {

@@ -325,6 +325,23 @@ test.describe('Ruby 熟语', function () {
     expect(info.boxEm).toBeLessThan(info.liveSumEm);
   });
 
+  test('熟语把 UTF-16 代理对当作一字一 ruby 的底字', async function ({ page }) {
+    await openHost(page, 8);
+    await setHtml(page, '甲<jukugo><ruby>𠮷<rt>よし</rt></ruby><ruby>𠮟<rt>しか</rt></ruby></jukugo>' + '后'.repeat(24));
+    var info = await page.evaluate(() => {
+      var host = document.getElementById('host');
+      var katsuji = window.Katsuji;
+      katsuji.apply(host);
+      katsuji.applyHangAvoidance(host);
+      var merged = host.querySelector('ruby[data-ts-jukugo-merged]');
+      var base = merged?.firstChild?.textContent;
+      katsuji.resetHangAdjustments(host);
+      var restored = Array.from(host.querySelectorAll('jukugo ruby'), ruby => ruby.firstChild.textContent);
+      return { base: base, restored: restored };
+    });
+    expect(info).toEqual({ base: '𠮷𠮟', restored: ['𠮷', '𠮟'] });
+  });
+
   test('手写 ruby jukugo：也收成一条底、一条 rt', async function ({ page }) {
     await openHost(page, 24);
     await setHtml(

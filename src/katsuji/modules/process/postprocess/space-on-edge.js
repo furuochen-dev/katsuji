@@ -40,8 +40,8 @@ export function trySpaceOnEdgeStart(layout, L, hp) {
   var charEl = wrapCharAsLineStartOpen(items[sig]) || null;
   if (!charEl && !openGap) return false;
   var protrude = shouldProtrudeLineStartOpen(L, layout.indentEm || 0, hp);
-  if ((L >= 1 || protrude) && charEl) glueLineStartOpenToNext(charEl);
-  if (charEl && protrude) protrudeHalfPunctStart(charEl);
+  var glued = charEl && (L >= 1 || protrude) && glueLineStartOpenToNext(charEl);
+  if (charEl && protrude && (L === 0 || glued)) protrudeHalfPunctStart(charEl);
   return punctHit('space-start', L, openGap ? [openGap] : [], {
     ch: items[sig].ch,
     charEl: charEl,

@@ -74,7 +74,7 @@ export function collectRubyPairs(rubies) {
 function isAlreadyGroupRuby(ruby) {
   var pairs = rubyPairs(ruby);
   if (pairs.length !== 1) return false;
-  return (pairs[0].base || '').length > 1;
+  return Array.from(pairs[0].base).length > 1;
 }
 
 function writeStoredPairs(ruby, pairs, from) {

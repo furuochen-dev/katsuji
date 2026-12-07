@@ -124,11 +124,12 @@ Katsuji.applyPunctPreset('jis-strict');
 Katsuji.defaultStrategyDecider(tieBreak);
 ```
 
+`applyHangAvoidance` 默认在容器上设置 `line-break: anywhere`，排完后仍保留。避头尾流程依赖这个设置来量到浏览器初排时落在禁则位置的断点。`relaxBuiltinLineBreak: false` 只跳过本次自动设置，`unrelaxBuiltinLineBreak(root)` 可恢复引擎接管前的值。 [排版流程](process/TYPESET.md)
+
 `applyHangAvoidance` 常用选项：
 
 ```js
 Katsuji.applyHangAvoidance(root, {
-  relaxBuiltinLineBreak: false,
   hang: { strategyDecider: Katsuji.defaultStrategyDecider('pull') },
   hangingPunctuation: { hangLeftIndent: true, hangLeft: false, hangRight: 'stops' },
 });

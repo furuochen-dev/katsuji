@@ -16,24 +16,18 @@ import {
 } from '../core/punct-wrap.js';
 import { willMergeJukugoOnLine } from '../core/jukugo.js';
 import { applyMarginToGaps, decideHangOnGaps, punctHit } from './postprocess/edge-shared.js';
-import { applyComboPairsOnPullRun } from './preprocess/combo.js';
+import { applyComboPairsOnPullRun, planComboPair } from './preprocess/combo.js';
+import { planLineEndCandidates } from './break-groups.js';
 import {
   buildBlockLayout,
   measureLineVisualMetricsPx,
+  measureProjectedLineWidthPx,
+  getBlockEmPx,
   blockLineMaxEm,
-  runClusterGrossEm,
-  jukugoPullDeltaEm,
-  jukugoPushDeltaEm,
   charItemRubyEl,
 } from '../measure/line-width.js';
 import { addGapPaddingEm } from '../measure/gap-padding-margin.js';
 import {
-  computeLineEndBases,
-  collectPull51,
-  collectPush51,
-  collectPull52,
-  collectPush52,
-  nextLineStartsForbidden,
   isLayoutWhitespace,
   resolveHangingPunctuation,
   isHangable,
@@ -79,15 +73,10 @@ export function snapshotLinePair(layout, L) {
 function findCharRunIndices(items, start, endExcl, run) {
   if (!run || !run.length) return [];
   var idxs = significantCharIndices(items, start, endExcl);
-  var chars = charsOf(items, idxs);
-  var at = chars.join('').indexOf(run.join(''));
-  if (at < 0) return [];
-  return idxs.slice(at, at + run.length);
-}
-
-function idxBeforeSuffix(idxs, suffixLen) {
-  if (idxs.length <= suffixLen) return -1;
-  return idxs[idxs.length - suffixLen - 1];
+  for (var at = 0; at + run.length <= idxs.length; at++) {
+    if (run.every((ch, i) => ch === items[idxs[at + i]].ch)) return idxs.slice(at, at + run.length);
+  }
+  return [];
 }
 
 function lockEdgeGap(el) {
@@ -119,6 +108,30 @@ function lockLineEndPunctGaps(items, charIdx, hangRight, hung) {
   if (hung || shouldLockLineEndBeforeGap(ch, hangRight)) {
     lockEdgeGap(gapElAdjacentBeforeChar(items, charIdx));
   }
+}
+
+function projectedLineEm(layout, start, end, pull, previousEnd, hangRight) {
+  if (end < start) return 0;
+  var items = layout.items;
+  var halfBoxes = new Map();
+  var removedGaps = new Set();
+  var item = items[end];
+  if (shouldWrapMovedLastHalf([item.ch], hangRight) && !charItemRubyEl(item)) {
+    var hung = isHangable(item.ch, hangRight);
+    halfBoxes.set(end, hung ? 0 : 0.5 * getBlockEmPx(item.node.parentElement));
+    if (shouldLockLineEndBeforeGap(item.ch, hangRight)) removedGaps.add(gapElAdjacentBeforeChar(items, end));
+  }
+
+  var left = previousEnd;
+  for (var right of pull) {
+    var combo = planComboPair(items, left, right);
+    if (combo && !halfBoxes.has(combo.targetIndex)) {
+      halfBoxes.set(combo.targetIndex, 0.5 * getBlockEmPx(items[combo.targetIndex].node.parentElement));
+      for (var gap of combo.gaps) removedGaps.add(gap);
+    }
+    left = right;
+  }
+  return measureProjectedLineWidthPx(layout, start, end, halfBoxes, removedGaps) / layout.emPx;
 }
 
 function unlockEdgeGap(el) {
@@ -254,46 +267,17 @@ export function applyLineEndOnLine(layout, L, hangOpts, lineCharsHint) {
     }
   }
 
-  var pushCharsPlan = nextLineStartsForbidden(nextChars) ? collectPush51(thisChars) : collectPush52(thisChars);
-  var newEndIdx = idxBeforeSuffix(thisIdxs, pushCharsPlan.length);
-  var newEndAlreadyHalf = newEndIdx >= 0 && charItemIsHalfPunctWrapped(items[newEndIdx]);
+  var plan = planLineEndCandidates(layout, thisIdxs, nextIdxs, hangOpts);
+  var newEndIdx = plan.stayEnd;
   var hp = resolveHangingPunctuation(hangOpts && hangOpts.hangingPunctuation);
-  var bases = computeLineEndBases(thisChars, nextChars, {
-    newEndAlreadyHalf: newEndAlreadyHalf,
-    hangRight: hp.hangRight,
-  });
-  var pullPlan = bases.pullChars || [];
-  var pullMeasureIdxs = [];
-  for (var pmi = 0; pmi < pullPlan.length; pmi++) {
-    if (nextIdxs[pmi] != null) pullMeasureIdxs.push(nextIdxs[pmi]);
-  }
-  if (pullMeasureIdxs.length && layout.emPx > 0) {
-    bases.pullBaseEm += runClusterGrossEm(items, pullMeasureIdxs, layout.emPx) - pullMeasureIdxs.length;
-    bases.pullBaseEm += jukugoPullDeltaEm(
-      items,
-      thisStart,
-      nextStart - 1,
-      pullMeasureIdxs,
-      layout.emPx,
-    );
-  }
-  var pushMeasureIdxs = [];
-  if (pushCharsPlan.length) {
-    pushMeasureIdxs = thisIdxs.slice(-pushCharsPlan.length);
-  }
-  if (pushMeasureIdxs.length && layout.emPx > 0) {
-    bases.pushBaseEm += runClusterGrossEm(items, pushMeasureIdxs, layout.emPx) - pushMeasureIdxs.length;
-    bases.pushBaseEm += jukugoPushDeltaEm(
-      items,
-      thisStart,
-      nextStart - 1,
-      pushMeasureIdxs,
-      layout.emPx,
-    );
-  }
-
   var range = lineItemBounds(items, heads, L);
   var lastIdx = lastSignificantCharIndexOnLine(items, thisStart, nextStart);
+  var lastPull = plan.pull.length ? plan.pull[plan.pull.length - 1] : -1;
+  var lineEm = measureLineVisualMetricsPx(layout.block, items, range.startIndex, range.endIndex).lineWidthPx / layout.emPx;
+  var pullBaseEm = lastPull >= 0
+    ? projectedLineEm(layout, range.startIndex, lastPull, plan.pull, lastIdx, hp.hangRight) - lineEm
+    : Infinity;
+  var pushBaseEm = lineEm - projectedLineEm(layout, range.startIndex, newEndIdx, [], lastIdx, hp.hangRight);
   var hangGaps = collectLineEndHangGaps(items, range, lastIdx, newEndIdx);
   var pullGaps = hangGaps.pullGaps;
   var pushGaps = hangGaps.pushGaps;
@@ -304,13 +288,14 @@ export function applyLineEndOnLine(layout, L, hangOpts, lineCharsHint) {
   }
 
   var margin = decideHangOnGaps(layout, range.startIndex, range.endIndex, hangOpts, {
-    pullBaseEm: bases.pullBaseEm,
-    pushBaseEm: bases.pushBaseEm,
+    pullBaseEm: pullBaseEm,
+    pushBaseEm: pushBaseEm,
     pullGapCount: pullGaps.length,
     pushGapCount: pushGaps.length,
     pullGapWeight: gapsShareWeightSum(pullGaps),
     pushGapWeight: gapsShareWeightSum(pushGaps),
     lineIndex: L,
+    lineEm: lineEm,
   });
 
   var wrapNewEnd =
@@ -330,18 +315,11 @@ export function applyLineEndOnLine(layout, L, hangOpts, lineCharsHint) {
     hangCh = items[newEndIdx].ch;
     charEl = wrapLineEndPunct(items[newEndIdx], hp.hangRight) || null;
   } else if (margin && !margin.usedPushFallback) {
-    var pullChars = bases.branch === '5.1' ? collectPull51(nextChars) : collectPull52(nextChars);
-    if (pullChars.length) {
-      var lastPull = nextIdxs[pullChars.length - 1];
-      if (
-        lastPull != null &&
-        !charItemIsHalfPunctWrapped(items[lastPull]) &&
-        shouldWrapMovedLastHalf([items[lastPull].ch], hp.hangRight)
-      ) {
-        hangCh = items[lastPull].ch;
-        charEl = wrapLineEndPunct(items[lastPull], hp.hangRight) || null;
-        lockIdx = lastPull;
-      }
+    if (lastPull >= 0 && !charItemIsHalfPunctWrapped(items[lastPull]) &&
+      shouldWrapMovedLastHalf([items[lastPull].ch], hp.hangRight)) {
+      hangCh = items[lastPull].ch;
+      charEl = wrapLineEndPunct(items[lastPull], hp.hangRight) || null;
+      lockIdx = lastPull;
     }
   }
   var hung = false;
@@ -357,12 +335,7 @@ export function applyLineEndOnLine(layout, L, hangOpts, lineCharsHint) {
       : pullGaps
     : [];
   if (margin && !margin.usedPushFallback) {
-    var pullIdxs = [];
-    var pullLen = (bases.pullChars || []).length;
-    for (var pi = 0; pi < pullLen; pi++) {
-      if (nextIdxs[pi] != null) pullIdxs.push(nextIdxs[pi]);
-    }
-    applyComboPairsOnPullRun(items, lastIdx, pullIdxs);
+    applyComboPairsOnPullRun(items, lastIdx, plan.pull);
     var still = [];
     for (var gi = 0; gi < appliedGaps.length; gi++) {
       if (appliedGaps[gi] && appliedGaps[gi].parentNode) still.push(appliedGaps[gi]);
@@ -392,11 +365,11 @@ export function applyLineEndOnLine(layout, L, hangOpts, lineCharsHint) {
     hung = true;
   }
   return punctHit('line-end', L, appliedGaps, {
-    branch: bases.branch,
+    branch: plan.branch,
     em: margin ? margin.em : null,
     usedPushFallback: !!(margin && margin.usedPushFallback) || !margin,
-    pullBaseEm: bases.pullBaseEm,
-    pushBaseEm: bases.pushBaseEm,
+    pullBaseEm: pullBaseEm,
+    pushBaseEm: pushBaseEm,
     fillEm: fill.addEm || null,
     charEl: charEl,
   });

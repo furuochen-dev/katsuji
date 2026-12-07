@@ -6,12 +6,10 @@ import {
   collectPull52,
   collectPush52,
   nextLineStartsForbidden,
-  computeLineEndBases,
-  opticalMoveEm,
   hangAmountsEm,
-  comboDeductionEm,
   decideHangStrategy,
 } from '../src/katsuji/modules/process/typeset-rules.js';
+import { computeLineEndBases, opticalMoveEm, comboDeductionEm } from './support/legacy-line-width.js';
 import { applyPunctPreset } from '../src/katsuji/modules/core/punct-config.js';
 
 describe('5.1 收集（下行打头是不能在行头）', function () {

@@ -15,9 +15,7 @@ import {
   isHangable,
   wrapHalfEm,
   comboPairKind,
-  comboDeductionEm,
   comboCenterWrapsInwardPartner,
-  computeLineEndBases,
   resolveHangingPunctuation,
   shouldWrapMovedLastHalf,
   shouldLockLineEndAfterGap,
@@ -28,6 +26,7 @@ import {
   gapsShareWeightSum,
   hangShareEm,
 } from '../src/katsuji/modules/process/typeset-rules.js';
+import { comboDeductionEm, computeLineEndBases } from './support/legacy-line-width.js';
 
 function withCenter(fn, extra) {
   mergePunctConfig(Object.assign({ punctAlign: 'center' }, extra || {}));

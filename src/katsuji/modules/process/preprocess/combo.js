@@ -135,7 +135,7 @@ function facingOwnedGap(items, leftIdx, rightIdx, target, left) {
   return found;
 }
 
-function dropComboGaps(items, leftIdx, rightIdx, target, left) {
+function comboGaps(items, leftIdx, rightIdx, target, left) {
   if (isCenterAlignChar(target.ch)) {
     var drop = [];
     var g;
@@ -157,23 +157,16 @@ function dropComboGaps(items, leftIdx, rightIdx, target, left) {
         break;
       }
     }
-    // DOM 节点不能当普通对象键（都会变成 "[object HTMLSpanElement]"）。
-    var seen = [];
-    for (var i = 0; i < drop.length; i++) {
-      var el = drop[i];
-      if (!el || seen.indexOf(el) >= 0) continue;
-      seen.push(el);
-      removeGapEl(el);
-    }
-    return;
+    return Array.from(new Set(drop));
   }
-  removeGapEl(facingOwnedGap(items, leftIdx, rightIdx, target, left));
+  var gap = facingOwnedGap(items, leftIdx, rightIdx, target, left);
+  return gap ? [gap] : [];
 }
 
 /**
  * 成对：通常包一个半角盒。置中对：朝内只包缝主字并省置中双侧缝；朝外只包置中。
  */
-export function applyComboPair(items, leftIdx, rightIdx) {
+export function planComboPair(items, leftIdx, rightIdx) {
   if (leftIdx < 0 || rightIdx < 0) return null;
   var left = items[leftIdx];
   var right = items[rightIdx];
@@ -181,29 +174,24 @@ export function applyComboPair(items, leftIdx, rightIdx) {
   var kind = comboPairKind(left.ch, right.ch);
   if (!kind) return null;
 
-  if (kind === 'center') {
-    var center = isCenterAlignChar(left.ch) ? left : right;
-    var inward = comboCenterWrapsInwardPartner(left.ch, right.ch);
-    if (inward) {
-      var partner = isCenterAlignChar(left.ch) ? right : left;
-      if (charItemIsHalfPunctWrapped(partner)) return null;
-      var inwardHit = wrapComboHalf(partner);
-      if (!inwardHit) return null;
-      // 删朝内缝 + 置中双侧缝；置中本身不进盒
-      dropComboGaps(items, leftIdx, rightIdx, center, left);
-      return inwardHit;
-    }
-    var wrapped = wrapComboHalf(center);
-    if (!wrapped) return null;
-    dropComboGaps(items, leftIdx, rightIdx, center, left);
-    return wrapped;
-  }
+  var owner = kind === 'center' ? (isCenterAlignChar(left.ch) ? left : right) : null;
+  var target = owner;
+  if (!owner) target = pickComboTarget(left, right);
+  else if (comboCenterWrapsInwardPartner(left.ch, right.ch)) target = owner === left ? right : left;
+  if (!target || !target.node || !target.node.parentNode || charItemIsHalfPunctWrapped(target)) return null;
+  if (isInsideRuby(target.node.parentElement)) return null;
+  return {
+    targetIndex: target === left ? leftIdx : rightIdx,
+    gaps: comboGaps(items, leftIdx, rightIdx, owner || target, left),
+  };
+}
 
-  var target = pickComboTarget(left, right);
-  if (!target) return null;
-  var hit = wrapComboHalf(target);
+export function applyComboPair(items, leftIdx, rightIdx) {
+  var plan = planComboPair(items, leftIdx, rightIdx);
+  if (!plan) return null;
+  var hit = wrapComboHalf(items[plan.targetIndex]);
   if (!hit) return null;
-  dropComboGaps(items, leftIdx, rightIdx, target, left);
+  for (var i = 0; i < plan.gaps.length; i++) removeGapEl(plan.gaps[i]);
   return hit;
 }
 

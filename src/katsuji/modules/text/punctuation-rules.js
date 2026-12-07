@@ -40,7 +40,7 @@ export const NO_LINE_START_CHARS = Object.create(null);
 function fillSet(target, str) {
   for (var k in target) delete target[k];
   var s = str == null ? '' : String(str);
-  for (var i = 0; i < s.length; i++) target[s.charAt(i)] = true;
+  for (var ch of s) target[ch] = true;
 }
 
 export function rebuildPunctSets(gapBefore, gapNone, gapAfter, centerStops, centerFixed, twoEmKeep, noLineStart) {

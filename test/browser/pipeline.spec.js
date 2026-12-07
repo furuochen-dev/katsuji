@@ -99,6 +99,32 @@ test.describe('第 1 步 插缝', function () {
     expect(info.open).toBe(1);
     expect(info.seq).toEqual(['汉', '。', '[after]', '汉', '[open]', '（', '汉', '…', '汉']);
   });
+
+  test('自定义标点按完整代理对插缝、收半角和还原', async function ({ page }) {
+    await openHost(page, 20);
+    await setParagraph(page, '甲🛑」乙🚀丙');
+    var info = await page.evaluate(() => {
+      var p = document.querySelector('#host p');
+      var host = p.parentElement;
+      var katsuji = window.Katsuji;
+      function sequence() {
+        return katsuji.flattenParagraph(p).map(item => item.type === 'gap' ? '[gap]' : item.ch);
+      }
+      katsuji.setPunctConfig({ gapAfter: '🛑」' });
+      katsuji.apply(host);
+      var applied = sequence();
+      p.querySelector('.ts-gap')?.remove();
+      p.normalize();
+      katsuji.applyHangAvoidance(host);
+      var wrapped = p.querySelector('.ts-half-punct')?.textContent;
+      katsuji.resetHangAdjustments(host);
+      return { applied: applied, wrapped: wrapped, restored: sequence(), text: p.textContent };
+    });
+    expect(info.applied).toEqual(['甲', '🛑', '[gap]', '」', '[gap]', '乙', '🚀', '丙']);
+    expect(info.wrapped).toBe('🛑');
+    expect(info.restored).toEqual(info.applied);
+    expect(info.text).toBe('甲🛑」乙🚀丙');
+  });
 });
 
 test.describe('作者 <br> 硬断行', function () {
@@ -333,6 +359,44 @@ test.describe('第 3 步 行首开括号顶格', function () {
       expect(after.hasOpen).toBe(true);
       expect(after.locked).toBe(true);
     }
+  });
+
+  test('行首开括号和后一字绑定时保留整个 UTF-16 代理对', async function ({ page }) {
+    await openHost(page, 20);
+    await setParagraph(page, '「𠮷野家');
+    var info = await page.evaluate(() => {
+      var p = document.querySelector('#host p');
+      var host = p.parentElement;
+      var katsuji = window.Katsuji;
+      katsuji.apply(host);
+      katsuji.applyHangAvoidance(host, { hangingPunctuation: { hangLeft: true } });
+      var wrap = p.querySelector('[data-ts-line-start-nowrap]');
+      var bound = wrap?.textContent;
+      var following = wrap?.nextSibling?.textContent;
+      katsuji.resetHangAdjustments(host);
+      return { bound: bound, following: following, restored: p.textContent };
+    });
+    expect(info).toEqual({ bound: '「𠮷', following: '野家', restored: '「𠮷野家' });
+  });
+
+  test('行首括号分组保留长链接内部的断点', async function ({ page }) {
+    await openHost(page, 6);
+    await setHtml(page, '「<a href="#target">甲乙丙丁戊己庚辛壬癸甲乙丙丁戊己</a>。」');
+    var info = await page.evaluate(() => {
+      var host = document.getElementById('host');
+      var link = host.querySelector('a');
+      var katsuji = window.Katsuji;
+      katsuji.apply(host);
+      katsuji.applyHangAvoidance(host, { hangingPunctuation: { hangLeft: true } });
+      return {
+        originalLink: host.querySelector('a') === link,
+        locked: !!link.closest('[data-ts-line-start-nowrap]'),
+        fragments: link.getClientRects().length,
+      };
+    });
+    expect(info.originalLink).toBe(true);
+    expect(info.locked).toBe(false);
+    expect(info.fragments).toBeGreaterThan(1);
   });
 
   test('hangLeft：先和后一字绑进 inline-block 再推盒，不和前一字重合', async function ({ page }) {
@@ -1895,6 +1959,75 @@ test.describe('Ruby 适配：不扫注音、不切 ruby', function () {
 });
 
 test.describe('量宽：连续正文整段 Range', function () {
+  test('挤进量随候选组的实际字宽变化', async function ({ page }) {
+    await openHost(page);
+    var results = await page.evaluate(() => {
+      var host = document.getElementById('host');
+      var katsuji = window.Katsuji;
+      var prefix = 'MMMMMM';
+      var p = document.createElement('p');
+      p.style.fontFamily = 'Arial, sans-serif';
+      host.replaceChildren(p);
+      host.style.width = '30em';
+      p.textContent = prefix;
+      var range = document.createRange();
+      range.selectNodeContents(p);
+      host.style.width = (range.getBoundingClientRect().width + 0.5) + 'px';
+      katsuji.relaxBuiltinLineBreak(host);
+
+      return ['i', 'W'].map(ch => {
+        p.textContent = prefix + ch + prefix;
+        var layout = katsuji.buildBlockLayout(p);
+        var second = layout.items[layout.heads[1]];
+        range.setStart(second.node, second.offset);
+        range.setEnd(second.node, second.offset + ch.length);
+        var widthEm = range.getBoundingClientRect().width / layout.emPx;
+        var pullAmount;
+        katsuji.processLine(p, 0, { strategyDecider: em => { pullAmount = em; return 'none'; } });
+        return { head: second.ch, widthEm: widthEm, pullAmount: pullAmount };
+      });
+    });
+    expect(results.map(result => result.head)).toEqual(['i', 'W']);
+    var [narrow, wide] = results;
+    expect(wide.widthEm - narrow.widthEm).toBeGreaterThan(0.3);
+    expect(wide.pullAmount - narrow.pullAmount).toBeCloseTo(wide.widthEm - narrow.widthEm, 3);
+  });
+
+  test('分行和量宽的 Range 都以完整代理对为单位', async function ({ page }) {
+    await openHost(page, 20);
+    await setParagraph(page, '甲𠮷乙🚀');
+    var info = await page.evaluate(() => {
+      var p = document.querySelector('#host p');
+      var katsuji = window.Katsuji;
+      var offsets = [];
+      var original = Range.prototype.getBoundingClientRect;
+      Range.prototype.getBoundingClientRect = function () {
+        if (this.startContainer === p.firstChild && this.endContainer === p.firstChild) {
+          offsets.push([this.startOffset, this.endOffset]);
+        }
+        return original.call(this);
+      };
+      try {
+        var layout = katsuji.buildBlockLayout(p);
+        var line = katsuji.measureBlockVisualLines(p).lines[0];
+        return {
+          items: layout.items.map(item => [item.ch, item.offset]),
+          charCount: line.charCount,
+          offsets: offsets,
+        };
+      } finally {
+        Range.prototype.getBoundingClientRect = original;
+      }
+    });
+    expect(info.items).toEqual([['甲', 0], ['𠮷', 1], ['乙', 3], ['🚀', 4]]);
+    expect(info.charCount).toBe(4);
+    expect(info.offsets).toContainEqual([1, 3]);
+    expect(info.offsets).toContainEqual([4, 6]);
+    expect(info.offsets).toContainEqual([0, 6]);
+    expect(info.offsets.flat()).not.toContain(2);
+    expect(info.offsets.flat()).not.toContain(5);
+  });
+
   test('无缝汉拉混排：charWidth 贴近首字→末字墨跨度，不大于逐字累加', async function ({ page }) {
     await openHost(page, 40);
     await setParagraph(page, '排CSS可以把整块正文切到竖排模式配合');
