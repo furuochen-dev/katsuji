@@ -1,12 +1,13 @@
 /** 每段共用一个游标。整篇排版与单步排版只在调用 nextLine 的次数上有差别。 */
-import { clearProgress, resetParagraph, steps, typesetBlocks } from '../core/paragraph-state.js';
+import { clearProgress, resetParagraph, runs, steps, typesetBlocks } from '../core/paragraph-state.js';
 import { hangOptions } from '../core/config.js';
-import { resetGapStyles, resetAllGapStyles, restoreMissingGaps } from './preprocess/segmenter.js';
+import { resetGapStyles, resetAllGapStyles, restoreMissingGaps, segment } from './preprocess/segmenter.js';
 import { unwrapHalfPunctInBlock, unwrapNoneRuns } from '../core/punct-wrap.js';
 import { unmergeJukugoInBlock } from '../core/jukugo.js';
 import { glueTwoEmKeepPairs } from './preprocess/combo.js';
 import { relaxBuiltinLineBreak } from './preprocess/line-break.js';
-import { defaultRoot } from '../env.js';
+import { defaultRoot, getDocument } from '../env.js';
+import { prioritizeVisible, yieldToBrowser } from './schedule.js';
 import { processLine } from './process-line.js';
 import { applyHangGutter, clearHangGutter } from './hanging-pad.js';
 import { applyPunctForElement, restorePunctFromConfig } from '../core/punct-config.js';
@@ -52,7 +53,7 @@ function finishParagraph(block, state, relax) {
     prepareLive(block, state, state.hang, relax);
     let hint;
     for (let line = 0; ; line++) {
-      hint = processLine(block, line, state.hang, hint, state);
+      hint = processLine(block, line, state.hang, hint, state, true);
       if (!hint) break;
     }
   });
@@ -60,12 +61,12 @@ function finishParagraph(block, state, relax) {
   state.earlier = null;
 }
 
-function begin(root, options) {
+function begin(root, options, progressive = false) {
   clearProgress(root);
   const relax = options.relaxBuiltinLineBreak !== false;
   if (relax) relaxBuiltinLineBreak(root);
   const blocks = typesetBlocks(root);
-  for (const block of blocks) resetParagraph(block);
+  if (!progressive) for (const block of blocks) resetParagraph(block);
   const policy = {
     relax,
     hang: hangOptions(options),
@@ -76,13 +77,15 @@ function begin(root, options) {
   return { blocks, policy, index: 0, line: 0, paragraph: null, hint: null };
 }
 
-function nextLine(cursor) {
+function nextLine(cursor, limit = cursor.blocks.length, stepping = false) {
   const { blocks, policy } = cursor;
-  while (cursor.index < blocks.length) {
+  while (cursor.index < limit) {
     const block = blocks[cursor.index];
-    applyPunctForElement(block);
-    cursor.paragraph ||= prepareParagraph(block, policy, prepareLive);
-    const hit = processLine(block, cursor.line, cursor.paragraph.hang, cursor.hint, cursor.paragraph);
+    if (!cursor.paragraph) {
+      applyPunctForElement(block);
+      cursor.paragraph = prepareParagraph(block, policy, prepareLive);
+    }
+    const hit = processLine(block, cursor.line, cursor.paragraph.hang, cursor.hint, cursor.paragraph, !stepping);
     if (hit) {
       hit.block = block;
       hit.blockIndex = cursor.index;
@@ -96,6 +99,54 @@ function nextLine(cursor) {
     cursor.paragraph = cursor.hint = null;
   }
   return null;
+}
+
+/** Commit complete paragraphs, yielding between them so a frame never
+ * shows a half-applied break or punctuation correction. */
+export async function typeset(root, options = {}) {
+  root = defaultRoot(root);
+  if (!root || options.signal?.aborted) return false;
+  const view = getDocument(root).defaultView;
+  const cursor = begin(root, options, true);
+  const run = new AbortController();
+  const stop = () => run.abort();
+  runs.set(root, run);
+  options.signal?.addEventListener('abort', stop, { once: true });
+  try {
+    const { visible, rest } = prioritizeVisible(cursor.blocks, view);
+    cursor.blocks = visible.concat(rest);
+    let deadline = view.performance.now() + 8;
+    while (!run.signal.aborted) {
+      const firstScreen = cursor.index === visible.length;
+      if (firstScreen) {
+        options.onFirstScreen?.();
+        if (run.signal.aborted) return false;
+      }
+      if (cursor.index === cursor.blocks.length) return true;
+      if (firstScreen || view.performance.now() >= deadline) {
+        await yieldToBrowser(view, run.signal, firstScreen);
+        if (run.signal.aborted) return false;
+        deadline = view.performance.now() + 8;
+      }
+      const block = cursor.blocks[cursor.index];
+      if (!root.contains(block)) {
+        cursor.index++;
+        continue;
+      }
+      segment(block, [block]);
+      const limit = cursor.index + 1;
+      while (nextLine(cursor, limit)) { /* finish this paragraph */ }
+      restorePunctFromConfig();
+    }
+    return false;
+  } catch (error) {
+    if (runs.get(root) === run) resetHangAdjustments(root);
+    throw error;
+  } finally {
+    options.signal?.removeEventListener('abort', stop);
+    if (runs.get(root) === run) runs.delete(root);
+    restorePunctFromConfig();
+  }
 }
 
 export function applyHangAvoidance(root, options) {
@@ -134,7 +185,7 @@ export function stepHangAvoidance(root, options) {
   try {
     const cursor = steps.get(root) || begin(root, options || {});
     steps.set(root, cursor);
-    const hit = nextLine(cursor);
+    const hit = nextLine(cursor, cursor.blocks.length, true);
     if (root.nodeType === 1) {
       root.setAttribute('data-ts-step-phase', 'lines');
       root.setAttribute('data-ts-step-block', String(cursor.index));

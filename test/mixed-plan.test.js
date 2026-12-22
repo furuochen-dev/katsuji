@@ -579,11 +579,103 @@ test('兜底行数相同时优先减少汉字间补白，不能为了省一次�
   assert.deepEqual(result.map(row => row.fit.residual), [0, 0, 40]);
 });
 
+test('整段寻优只量可能胜出的起点，找不到全齐路径时复用已量的行', () => {
+  const points = Array.from({ length: 13 }, (_, index) => ({
+    index, type: index === 12 ? 'end' : 'normal',
+  }));
+  for (const target of [40, 39]) {
+    const starts = [];
+    const measure = (a, b) => ({ width: (b.index - a.index) * 10, gaps: [] });
+    measure.warm = a => starts.push(a.index);
+    const lines = planLines(points, () => target, measure);
+    assert.deepEqual(lines.map(line => line.end.index), target === 40 ? [4, 8, 12] : [3, 6, 9, 12]);
+    assert.deepEqual(starts, target === 40 ? [0, 4, 8] : points.slice(0, -1).map(p => p.index));
+  }
+});
+
+test('暂缓的候选在全齐搜索失败后按原顺序参与评分，每条边只量一次', () => {
+  const points = Array.from({ length: 14 }, (_, index) => ({
+    index, type: index === 13 ? 'end' : 'normal',
+  }));
+  for (const target of [40, 39, 42]) for (const han of [false, true]) {
+    const measured = new Set();
+    const size = (a, b) => (b.index - a.index) * 10;
+    const sample = (a, b) => ({
+      width: size(a, b),
+      gaps: han && b.index > a.index + 1 ? [{ type: 'han', hanWeight: 1, shrink: 0, stretch: 0 }] : [],
+    });
+    const measure = (a, b) => {
+      const key = a.index + ':' + b.index;
+      assert.ok(!measured.has(key), key);
+      measured.add(key);
+      return sample(a, b);
+    };
+    measure.deferLines = (a, ends, width) => new Map(ends.filter(b =>
+      b.type !== 'end' && Math.abs(size(a, b) - width) > 3).map(b => {
+      const gap = width - size(a, b);
+      return [b, { gap: gap < 0 ? Infinity : gap, cost: han && gap > 0 ? gap / 16 : Infinity }];
+    }));
+    const actual = planLines(points, () => target, measure);
+    assert.deepEqual(actual, planLines(points, () => target, sample));
+    if (target === 40) assert.ok(!measured.has('0:3'));
+    else assert.ok(measured.has('0:3'));
+  }
+});
+
+test('完整单词的后续行缺口较大，也能否决看似更齐的自动断词', () => {
+  const points = ['start', 'auto', 'normal', 'normal', 'hard'].map((type, index) =>
+    ({ type, index, nextVisibleStart: index, visibleEnd: index }));
+  points[1].wordEnd = 2;
+  const widths = [[0, 30, 35], [0, 0, 0, 0, 40], [0, 0, 0, 20], [0, 0, 0, 0, 40]];
+  function measure(a, b) {
+    return { width: widths[a.index][b.index] || 100, gaps: [] };
+  }
+  measure.deferLines = (a, ends, target) => new Map(ends.flatMap(b => {
+    const gap = target - measure(a, b).width;
+    return gap > 0 ? [[b, { gap, cost: Infinity }]] : [];
+  }));
+  const plan = planLines(points, () => 40, measure);
+  assert.deepEqual(plan.map(line => line.end.index), [2, 3, 4]);
+});
+
+test('汉字补白和自然缺口两种路径均可跳过不可能胜出的整行探针', () => {
+  for (const hanWeight of [0, 1]) {
+    const points = Array.from({ length: 49 }, (_, i) => ({ index: i, type: i === 48 ? 'end' : 'normal' }));
+    const cell = { hanWeight, shrink: 0, stretch: 0 };
+    const sample = (a, b) => ({ width: (b.index - a.index) * 10, gaps: Array(b.index - a.index - 1).fill(cell) });
+    const seen = new Set();
+    const measure = (a, b) => {
+      seen.add(a.index + ':' + b.index);
+      return sample(a, b);
+    };
+    measure.deferLines = (a, ends, target) => new Map(ends.flatMap(b => {
+      const gap = target - sample(a, b).width;
+      if (b.type === 'end' || gap < 1) return [];
+      return [[b, { gap: gap - 1, cost: hanWeight ? (gap - 1) / 16 : Infinity }]];
+    }));
+    const target = a => a.index === 0 ? 125 : 120;
+    assert.deepEqual(planLines(points, target, measure), planLines(points, target, sample));
+    assert.ok(seen.has('0:12'));
+    assert.ok(!seen.has('0:2'));
+  }
+});
+
+test('相同总代价按原文断点顺序决胜，不受起点量宽顺序影响', () => {
+  const points = ['start', 'normal', 'normal', 'hard'].map((type, index) => ({ type, index }));
+  const gap = { type: 'punct', stretch: 6, shrink: 0 };
+  const widths = [[0, 36, 40, 60], [0, 0, 4, 40], [0, 0, 0, 44]];
+  // Both paths pay for a 4px adjustment, on opposite sides of the break.
+  const measure = (a, b) => {
+    const width = widths[a.index][b.index];
+    return { width, gaps: [width === 44 ? { ...gap, shrink: 8 } : gap] };
+  };
+  const lines = planLines(points, () => 40, measure);
+  assert.deepEqual(lines.map(line => line.end.index), [1, 3]);
+});
+
 test('带标点、词距、应急点和可选汉字补白时，整段选择与穷举所有短路径一致', () => {
   const em = 20;
   const unitWidths = [24, 21, 16.25, 30, 19.5, 15, 26, 25];
-  const points = ['start', 'normal', 'emergency', 'normal', 'auto', 'normal', 'normal', 'emergency', 'hard']
-    .map((type, index) => ({ index, type }));
   const punct = { type: 'punct', stretch: 7.5, shrink: 0 };
   const word = { type: 'word', stretch: 3.75, spaceWeight: 5, shrink: 0 };
   const han = { type: 'han', stretch: 0, shrink: 0, hanWeight: 1 };
@@ -634,7 +726,9 @@ test('带标点、词距、应急点和可选汉字补白时，整段选择与�
     return { emergency, worst, hanLines, cost, auto };
   }
 
-  for (const finalSpace of [word, script]) for (let width = 48; width <= 124; width += 0.5) {
+  for (const split of ['normal', 'emergency']) for (const finalSpace of [word, script]) for (let width = 48; width <= 124; width += 0.5) {
+    const points = ['start', 'normal', split, 'normal', 'auto', 'normal', 'normal', split, 'hard']
+      .map((type, index) => ({ index, type }));
     const edges = [punct, word, han, punct, han, finalSpace, punct];
     function measure(a, b) {
       const width = unitWidths.slice(a.index, b.index).reduce((sum, n) => sum + n, 0);
@@ -669,6 +763,16 @@ test('带标点、词距、应急点和可选汉字补白时，整段选择与�
       best = best.filter(value => value[key] <= min + epsilon);
     }
     const plan = planLines(points, target, measure, { em });
+    const bounded = (a, b) => measure(a, b);
+    bounded.deferLines = (a, ends, width) => new Map(ends.flatMap(b => {
+      if (b.type === 'hard') return [];
+      const row = measure(a, b);
+      const slack = width - row.width;
+      const growth = row.gaps.reduce((sum, g) => sum + (g.spaceWeight ? 5 * g.spaceWeight : g.stretch * 8 / 3), 0);
+      if (slack <= growth + 0.5) return [];
+      return [[b, { gap: slack - 0.5, cost: row.gaps.includes(han) ? (slack - growth - 0.5) / em : Infinity }]];
+    }));
+    assert.deepEqual(planLines(points, target, bounded, { em }), plan);
     for (const { start, end, fit } of plan) checkWidth(target(start), measure(start, end), fit);
     const selected = rank(plan);
     assert.ok(best.some(value => JSON.stringify(value) === JSON.stringify(selected)), 'width=' + width);

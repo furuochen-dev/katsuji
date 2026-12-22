@@ -29,16 +29,16 @@ npm install katsuji
 
 ### CDN（jsDelivr，来自 npm 包）
 
-固定版本（推荐，把 `3.0.0` 换成你要的版本）：
+建议固定版本，并让 JS 和 CSS 使用同一版本。
 
 ```html
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katsuji@3.0.0/dist/katsuji.css">
-<script src="https://cdn.jsdelivr.net/npm/katsuji@3.0.0/dist/katsuji.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katsuji@3.1.0/dist/katsuji.css">
+<script src="https://cdn.jsdelivr.net/npm/katsuji@3.1.0/dist/katsuji.js"></script>
 ```
 
 ### 本地
 
-- **[GitHub Releases](https://github.com/furuochen-dev/katsuji/releases)**：下载 `dist` 打包（有发布时）。
+- 从 [GitHub Releases](https://github.com/furuochen-dev/katsuji/releases) 下载同一版本的 `katsuji.css` 和 `katsuji.js`。
 - **自己构建**：克隆仓库 → `npm install` → `npm run build`，产物在 `dist/`（见 [DEVELOPMENT.md](DEVELOPMENT.md)）。
 - **CI 产物**：仓库 **Actions** → 最新 **Build** → 下载 **dist** artifact，解压后拷贝上述文件。
 
@@ -80,24 +80,48 @@ npm install katsuji
 </html>
 ```
 
-**调用顺序固定：先 `Katsuji.apply`，再 `Katsuji.applyHangAvoidance`。**
+同步调用时先执行 `Katsuji.apply`，再执行 `Katsuji.applyHangAvoidance`。长文章也可以用下面的单次调用。
+
+### 长文章首屏优先
+
+`Katsuji.typeset` 从 3.1.0 起提供。要让可见段落先排好，用下面的一次调用替换上面的 `apply` 和 `applyHangAvoidance`。
+
+```js
+async function layout(root) {
+  const completed = await Katsuji.typeset(root, {
+    onFirstScreen() {
+      // 初始视口中的段落已经排好，可以移除页面自己的加载提示。
+    },
+  });
+  if (completed) {
+    // 全文排好了。需要量整篇的页数或行数时，从这里开始。
+  }
+}
+
+document.fonts.ready.then(() => layout(root)).catch(console.error);
+```
+
+- 容器宽度和正文字体就绪后调用 `layout(root)`。排版期间保持正文可见，`display: none` 下无法测量。横排、竖排、跳到锚点或恢复滚动位置都按调用时的视口选段。无可见段落时也会触发一次回调。回调表示 DOM 已写好，实际显示由浏览器安排。
+- 选项沿用 `applyHangAvoidance`。每段开始时才插标点缝，处理最内层的 `p`、`h1` 至 `h6`、`li`，容器里散落在段落外的文字保持原样。按完整段落交还执行权，单个很长的段落仍需一次排完。整段寻优不会在屏幕边界截断。
+- 改字、切换字体或改变栏宽后可以直接对同一个容器再次调用。新一轮会取消旧一轮。同步调用 `apply`、`applyHangAvoidance`、`stepHangAvoidance` 或 `resetHangAdjustments` 也会取消该容器的异步任务。避免在父子容器上同时排版。
+- 离开页面时可以传入 `signal: controller.signal` 并调用 `controller.abort()`。取消时已完成的段落保留，未开始的段落不会再写入。Promise 在排完时返回 `true`，取消时返回 `false`，异常会拒绝。需要回到排版前的状态时另行调用 `resetHangAdjustments(root)` 清掉调整并保留标点缝。
 
 ### 用 CDN 时
 
-只需把 `href` / `src` 换成 jsDelivr 地址，例如：
+把 `href` 和 `src` 换成 jsDelivr 地址。
 
 ```html
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katsuji@3.0.0/dist/katsuji.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katsuji@3.1.0/dist/katsuji.css">
 <!-- … -->
-<script src="https://cdn.jsdelivr.net/npm/katsuji@3.0.0/dist/katsuji.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/katsuji@3.1.0/dist/katsuji.js"></script>
 ```
 
-`apply` / `applyHangAvoidance` 写法不变。
+同步调用和首屏优先的写法都与本地文件相同。
 
 ### 路径与多页
 
 - 多个文章块：对每个根节点分别调用，或包一层父元素后对父元素调用一次。
-- 动态插入 DOM 后需对新内容再跑一遍 `apply` 与 `applyHangAvoidance`。
+- 动态插入正文后，对容器重新调用 `typeset`。使用同步接口的页面重新调用 `apply` 和 `applyHangAvoidance`。
 
 ### 仓库内示例
 

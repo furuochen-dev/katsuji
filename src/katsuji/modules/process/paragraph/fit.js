@@ -4,13 +4,13 @@ export const alignmentTolerance = 1 / 64;
 export const spaceStretch = 3 / 4;
 export const punctStretch = spaceStretch / 2;
 
-function basis(gap, compress) {
+export function basis(gap, compress) {
   if (gap.spaceWeight) return gap.spaceWeight;
   if (compress) return gap.shrink;
   return gap.type === 'punct' ? gap.stretch / spaceStretch : gap.stretch;
 }
 
-function growth(gap, em) {
+export function growth(gap, em) {
   const w = gap.spaceWeight;
   if (w) return Math.max(3.25 * w, Math.min(5 * w, (gap.spaceEm ?? em) - w));
   return gap.type === 'punct' ? 2 * basis(gap, false) : gap.stretch;

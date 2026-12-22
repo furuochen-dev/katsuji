@@ -10,6 +10,7 @@ import {
 } from './dom.js';
 import { fitIsolatedReadings, isolateRubies, outerRubies, wrapsRubyUnderNowrap } from './ruby.js';
 import { halfWidth, lineRecipe, shiftOf } from './recipe.js';
+import { createWidthIndex, measureTextRows } from './width-index.js';
 
 const sideProperties = ['margin-inline-', 'padding-inline-', 'border-inline-'];
 const replacedContent = /^(IMG|VIDEO|CANVAS|SVG|MATH|INPUT|BUTTON|SELECT|TEXTAREA|IFRAME|OBJECT|EMBED)$/i;
@@ -182,6 +183,13 @@ function withoutEdge(candidate, mark, atStart, hyphen = false) {
 
 function makeProbe(block, template, range, recipe, glyph, styles, from, to) {
   const probe = template.cloneNode(false);
+  // A slice of one bare text node has no inline boxes to clone, style
+  // or edit. Let the browser shape the complete candidate as usual.
+  const text = range.startContainer;
+  if (!glyph && text.nodeType === 3 && text === range.endContainer && text.parentNode === block) {
+    probe.textContent = text.data.slice(range.startOffset, range.endOffset);
+    return probe;
+  }
   probe.appendChild(copyLine(range, block, styles.cloneElement));
   if (glyph) appendHyphen(block, probe, range, glyph);
   applyProbeStyles(probe, styles, from, to, recipe.runs);
@@ -205,6 +213,7 @@ function makeProbe(block, template, range, recipe, glyph, styles, from, to) {
       }
       continue;
     }
+    if (!gap.boxes.length) continue;
     const el = probe.querySelector('[data-ts-plan-gap="' + gap.index + '"]');
     if (el) gapStyle(el, gap.width, gap.width, gap.scale);
   }
@@ -245,7 +254,7 @@ function nonnegativeStyle(css) {
   return !negative('letter-spacing') && !negative('word-spacing') && css.textTransform === 'none';
 }
 
-function lowerBoundFor(source, boxes, section, zoom) {
+function measureAnchors(source, boxes, section, zoom) {
   const { units, css, elements } = source;
   if (!nonnegativeStyle(css) || units.slice(section.start, section.end).some(u => u.kind === 'preserved' || u.tabs)) {
     return null;
@@ -265,10 +274,10 @@ function lowerBoundFor(source, boxes, section, zoom) {
   // Word spaces are inline text. The run between two independent boxes
   // includes their natural width, so subtract their available shrink once.
   let wordShrink = 0;
-  function anchor(index, first, last, width) {
+  function anchor(index, first, last, width, gap) {
     const a = first.getBoundingClientRect();
     const b = last.getBoundingClientRect();
-    anchors.push({ index, wordShrink, before: inlineStart(a, css.writingMode), after: inlineEnd(b, css.writingMode), width });
+    anchors.push({ index, wordShrink, before: inlineStart(a, css.writingMode), after: inlineEnd(b, css.writingMode), width, gap });
   }
   // A retained pair of inline-blocks isolates the intervening text from both candidate
   // edges. Its advance is unchanged by shaping at the edges or resizing either box.
@@ -278,13 +287,13 @@ function lowerBoundFor(source, boxes, section, zoom) {
       if (gap.type === 'word') wordShrink += gap.shrink;
       else {
         const minimum = gap.type === 'script' || gap.type === 'number' ? gap.width - gap.shrink : 0;
-        anchor(i, gap.boxes[0], gap.boxes[gap.boxes.length - 1], minimum);
+        anchor(i, gap.boxes[0], gap.boxes[gap.boxes.length - 1], minimum, gap);
       }
     }
     const punct = boxes.punctuation.get(i);
     if (punct) anchor(i, punct.el, punct.el, halfWidth(punct));
   }
-  if (anchors.length < 2) return null;
+  if (anchors.length < 2) return { anchors };
   const prefix = [0];
   for (let i = 1; i < anchors.length; i++) {
     const previous = anchors[i - 1];
@@ -302,12 +311,13 @@ function lowerBoundFor(source, boxes, section, zoom) {
     }
     return lo;
   };
-  return (start, end) => {
+  const lowerBound = (start, end) => {
     const left = before(start.nextVisibleStart + 2);
     const right = before(end.visibleEnd - 1) - 1;
     if (left >= right) return 0;
     return Math.max(0, prefix[right] - prefix[left] - anchors[left].width);
   };
+  return { anchors, lowerBound };
 }
 
 const probeGeometry = [
@@ -318,6 +328,66 @@ const probeGeometry = [
   ['text-align', 'start'], ['text-align-last', 'start'], ['text-indent', '0'],
   ['overflow', 'visible'], ['transform', 'none'],
 ];
+
+function uniformLineStyle(block) {
+  const view = block.ownerDocument.defaultView;
+  const normal = view.getComputedStyle(block);
+  // The block may be an isolated bidi paragraph. Its pseudo-elements
+  // default to normal even when every glyph has the same style.
+  if (!['normal', 'isolate'].includes(normal.unicodeBidi)) return false;
+  for (const pseudo of ['::first-line', '::first-letter']) {
+    const css = view.getComputedStyle(block, pseudo);
+    for (const name of metricProperties) {
+      if (name !== 'unicode-bidi' && css.getPropertyValue(name) !== normal.getPropertyValue(name)) return false;
+    }
+    if (pseudo === '::first-letter') {
+      if (css.float !== 'none') return false;
+      for (const side of ['start', 'end']) {
+        if (parseFloat(css.getPropertyValue('margin-inline-' + side)) ||
+            parseFloat(css.getPropertyValue('padding-inline-' + side)) ||
+            parseFloat(css.getPropertyValue('border-inline-' + side + '-width'))) return false;
+      }
+    }
+  }
+  return true;
+}
+
+// Shape each prospective overflow independently on its own hard line.
+// The cell estimate selects the batch. No estimate enters the score.
+function plainOverflows(block, template, source, boxes, zoom, start, ends, target, uniform) {
+  const from = start.nextVisibleStart;
+  const { units, vertical, css } = source;
+  const first = units[from];
+  if (!first?.isHan || first.piece.kind !== 'text' || first.piece.parent !== block ||
+      source.relativeOffset || css.textTransform !== 'none') return;
+  const em = first.piece.em;
+  const cell = em + (parseFloat(css.letterSpacing) || 0);
+  const guard = Math.max(em, 2 / zoom);
+  if (!(cell > 0) || (ends.at(-1)?.visibleEnd - from) * cell <= target + guard) return;
+  let to = from;
+  while (to < units.length) {
+    const u = units[to];
+    if (u.piece !== first.piece || u.parts.length !== 1 || !/^\p{Unified_Ideograph}$/u.test(u.text) ||
+        u.endOffset || (to > from && boxes.gaps.has(to) && boxes.gaps.get(to).type !== 'han')) break;
+    to++;
+  }
+  const candidates = ends.filter(end => !end.glyph && end.visibleEnd <= to &&
+    (end.visibleEnd - from) * cell > target + guard);
+  if (candidates.length < 2 || !uniform()) return;
+  const rejected = new Set();
+  const textFor = end => source.text.slice(first.index, units[end.visibleEnd - 1].end);
+  measureTextRows(block, template, vertical, zoom, candidates, textFor, (begin, widths) => {
+    // Even a fixed-pitch fallback font need not advance by exactly 1em.
+    // Calibrate on the longest run, allowing one pixel of Range rounding.
+    const last = candidates[begin + widths.length - 1];
+    const advance = widths.at(-1) / (last.visibleEnd - from);
+    if (widths.some((width, j) => Math.abs(width - (candidates[begin + j].visibleEnd - from) * advance) > 1 / zoom)) return;
+    widths.forEach((width, j) => {
+      if (width > target + guard) rejected.add(candidates[begin + j]);
+    });
+  });
+  return rejected;
+}
 
 function probeTemplate(block, properties) {
   const template = cloneProbeElement(block);
@@ -564,6 +634,22 @@ export function createLineMeasurer({
 
   const measure = (start, end) => prepare(start, end);
   measure.warm = warm;
-  measure.lowerBound = lowerBoundFor(source, boxes, section, editor.zoom);
+  let uniform;
+  const uniformStyle = () => uniform ??= uniformLineStyle(block);
+  measure.overflows = (start, ends, target) =>
+    plainOverflows(block, template, source, boxes, editor.zoom, start, ends, target, uniformStyle);
+  const index = measureAnchors(source, boxes, section, editor.zoom);
+  if (index) {
+    measure.lowerBound = index.lowerBound;
+    const bare = { runs: [], edited: new Map(), gaps: [] };
+    const edgeProbe = (from, to, glyph) => {
+      sourceRange(range, editor, units, from, to);
+      return makeProbe(block, template, range, bare, glyph, styles, units[from].index, units[to - 1].end);
+    };
+    measure.deferLines = createWidthIndex({
+      block, source, section, boxes, styles, template, edgeProbe, uniformStyle,
+      zoom: editor.zoom, anchors: index.anchors,
+    });
+  }
   return measure;
 }

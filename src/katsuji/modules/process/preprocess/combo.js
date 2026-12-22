@@ -20,11 +20,11 @@ import {
 } from '../typeset-rules.js';
 
 /** 只把「两字一体」成对绑在一起。按原节点从后往前拆，前面的偏移不变。 */
-export function glueTwoEmKeepPairs(block, editor) {
+export function glueTwoEmKeepPairs(block, editor, items) {
   applyPunctForElement(block);
   let changed = false;
   let previous;
-  for (const { type, node } of flattenParagraph(block)) {
+  for (const { type, node } of items || flattenParagraph(block)) {
     if (type !== 'char' || node === previous) continue;
     previous = node;
     const parent = node.parentElement;

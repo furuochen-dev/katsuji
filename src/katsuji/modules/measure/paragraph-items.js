@@ -101,8 +101,15 @@ export function itemIndexAtSignificantChar(items, charCount) {
 }
 
 export function headCharCountsFromHeads(items, heads) {
-  var out = [];
-  for (var i = 0; i < heads.length; i++) out.push(significantCharCountBefore(items, heads[i]));
+  const out = [];
+  let item = 0, count = 0;
+  for (const head of heads) {
+    while (item < head && item < items.length) {
+      const entry = items[item++];
+      if (entry.type === 'char' && isHeadChar(entry.ch)) count++;
+    }
+    out.push(count);
+  }
   return out;
 }
 
@@ -162,7 +169,27 @@ export function rubyFragmentRect(ruby, sampleItem, vertical = hasVerticalInlineA
   return best;
 }
 
-function measureHeadsFrom(items, vertical, startAt, prefixHeads, mode) {
+// A Range in one text node has a fragment for each line it crosses.
+// Use one cell per ideograph to guess the cut, never to certify it.
+// Keep the two edge measurements for the normal line-transition test.
+const ideograph = /^\p{Unified_Ideograph}$/u;
+
+function sameLineEnd(items, i, last, range, cell, vertical) {
+  const node = items[i].node;
+  range.setStart(node, items[i].offset);
+  const fragmentsTo = end => {
+    range.setEnd(node, items[end].offset + items[end].ch.length);
+    return range.getClientRects();
+  };
+  const fragments = fragmentsTo(last);
+  if (fragments.length === 1) return last;
+  if (!fragments.length || !cell) return i;
+  const extent = vertical ? fragments[0].height : fragments[0].width;
+  const guess = Math.min(last - 1, i + Math.round(extent / cell) - 1);
+  return guess > i + 1 && fragmentsTo(guess).length === 1 ? guess : i;
+}
+
+function measureHeadsFrom(items, vertical, startAt, prefixHeads, mode, lineEm, headLimit) {
   var heads = prefixHeads ? prefixHeads.slice() : [];
   var prevPos = null;
   var prevThick = 0;
@@ -172,6 +199,7 @@ function measureHeadsFrom(items, vertical, startAt, prefixHeads, mode) {
   const reverse = vert && (mode || writingModeOf(items[startAt]?.node?.parentElement)) === 'sideways-lr';
   let hard = false;
   let node, ruby;
+  let runEnd = -1;
   for (var i = startAt; i < items.length; i++) {
     if (items[i].type === 'br') hard = true;
     if (items[i].type !== 'char') continue;
@@ -200,11 +228,31 @@ function measureHeadsFrom(items, vertical, startAt, prefixHeads, mode) {
       const advancing = start > prevStart && (overlap || Math.abs(start - prevEnd) < 1);
       if (items[i].breakBefore ? pos !== prevPos : !advancing && Math.abs(pos - prevPos) > tol) heads.push(i);
     }
+    // Stop only at a verified head. Its predecessor is the last line
+    // for which both bounds and the hard-break flag are now known.
+    if (heads.length >= headLimit) break;
     hard = false;
     prevPos = rectLinePos(r, vert);
     prevStart = start;
     prevEnd = !vert ? r.right : reverse ? -r.top : r.bottom;
     prevThick = rectLineThick(r, vert);
+    if (!ruby && !items[i].combined) {
+      if (i > runEnd) {
+        runEnd = i;
+        if (ideograph.test(items[i].ch)) {
+          while (runEnd + 1 < items.length) {
+            const next = items[runEnd + 1];
+            if (next.node !== node || next.breakBefore || !ideograph.test(next.ch)) break;
+            runEnd++;
+          }
+        }
+      }
+      const last = lineEm ? Math.min(runEnd, i + Math.ceil(lineEm) - 1) : runEnd;
+      if (last > i + 2) {
+        const end = sameLineEnd(items, i, last, measureRange, prevEnd - start, vert);
+        if (end > i) i = end - 1;
+      }
+    }
   }
   var kept = [];
   for (var L = 0; L < heads.length; L++) {
@@ -215,24 +263,22 @@ function measureHeadsFrom(items, vertical, startAt, prefixHeads, mode) {
 }
 
 /** frozenHeadCharCounts：已排完行的行头（第几个实字）。从最后一项起重新量。 */
-export function findLineFirstCharIndices(items, vertical, frozenHeadCharCounts, mode) {
+export function findLineFirstCharIndices(items, vertical, frozenHeadCharCounts, mode, lineEm, headLimit = Infinity) {
   var frozen = frozenHeadCharCounts && frozenHeadCharCounts.length ? frozenHeadCharCounts : null;
   if (frozen) {
     var prefix = [];
-    var ok = true;
-    for (var f = 0; f < frozen.length; f++) {
-      var idx = itemIndexAtSignificantChar(items, frozen[f]);
-      if (idx < 0) {
-        ok = false;
-        break;
-      }
-      prefix.push(idx);
+    let count = 0;
+    for (let i = 0; i < items.length && prefix.length < frozen.length; i++) {
+      if (items[i].type !== 'char' || !isHeadChar(items[i].ch)) continue;
+      if (count === frozen[prefix.length]) prefix.push(i);
+      count++;
     }
-    if (ok) {
-      return measureHeadsFrom(items, vertical, prefix[prefix.length - 1], prefix.slice(0, -1), mode);
+    if (prefix.length === frozen.length) {
+      const startAt = prefix.pop();
+      return measureHeadsFrom(items, vertical, startAt, prefix, mode, lineEm, headLimit);
     }
   }
-  return measureHeadsFrom(items, vertical, 0, [], mode);
+  return measureHeadsFrom(items, vertical, 0, [], mode, lineEm, headLimit);
 }
 
 export function lineItemBounds(items, heads, lineIndex) {

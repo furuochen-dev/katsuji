@@ -88,8 +88,12 @@ export function apply(root) {
   root = defaultRoot(root);
   if (!root) return;
   clearProgress(root);
+  segment(root, typesetBlocks(root));
+}
+
+export function segment(root, paragraphs) {
   try {
-    const blocks = new Set(typesetBlocks(root));
+    const blocks = new Set(paragraphs);
     for (const block of blocks) resetParagraph(block);
     // Punctuation settings or author text may have changed since apply().
     // Rebuild only the markers created by this engine.

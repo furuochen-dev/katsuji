@@ -32,6 +32,25 @@ function flexibleUnit(unit) {
     (unit.kind === 'punct' && gapInsertSide(unit.text));
 }
 
+// Batch only independent, contiguous single ideographs in the same
+// non-overlapping text run. One em selects a trial length, never a width.
+const ideograph = /^\p{Unified_Ideograph}$/u;
+function batchEnd(units, points, k, from, width) {
+  const first = units[from];
+  if (!first.isHan || !ideograph.test(first.text)) return k;
+  const limit = Math.min(points.length, k + Math.floor(width / first.piece.em) - 1);
+  if (limit <= k + 1 || parseFloat(first.piece.style.letterSpacing) < 0) return k;
+  let last = k;
+  while (last + 1 < limit) {
+    const index = from + last + 1 - k;
+    const next = units[index];
+    if (points[last].nextVisibleStart !== index || points[last + 1].visibleEnd !== index + 1 ||
+        next.piece !== first.piece || next.parts.length !== 1 || !ideograph.test(next.text)) break;
+    last++;
+  }
+  return last;
+}
+
 // Lower bound for indivisible groups. Use the finest legal boundaries,
 // including emergency word breaks. Count only rigid advances. In particular,
 // a compressible mark, a native reading or an optional hyphen cannot by
@@ -40,9 +59,9 @@ function minimumMeasure(block, { units, vertical }, sections, width) {
   const range = block.ownerDocument.createRange();
   const zoom = block.currentCSSZoom || 1;
   const available = width * zoom;
-  function advance(part) {
+  function advance(part, last = part) {
     range.setStart(part.node, part.from);
-    range.setEnd(part.node, part.to);
+    range.setEnd(part.node, last.to);
     let result = 0;
     for (const rect of range.getClientRects()) result += inlineWidth(rect, vertical);
     return result;
@@ -66,7 +85,16 @@ function minimumMeasure(block, { units, vertical }, sections, width) {
       if (to === from + 1 && first.parts.length === 1 && first.parts[0].text) {
         if (flexibleUnit(first)) continue;
         const part = first.parts[0];
-        if (advance(part) > available) required = Math.max(required, naturalAdvance(part, vertical));
+        // If all fragments fit together, no member can widen the frame.
+        // Otherwise check each once, including any oversize first letter.
+        const last = batchEnd(units, points, k, from, width);
+        if (last === k || advance(part, units[from + last - k].parts[0]) > available) {
+          for (let i = from; i <= from + last - k; i++) {
+            const glyph = units[i].parts[0];
+            if (advance(glyph) > available) required = Math.max(required, naturalAdvance(glyph, vertical));
+          }
+        }
+        k = last;
         continue;
       }
       let atomic = 0;

@@ -43,6 +43,14 @@
 - [x] [通过 `hyphenate(word, lang, getDefaultOffsets)` 接入外部词典](process/PLANNING.md#系统和词典断字)
 - [x] [用 `measurePlannedLines` 和实际字框检查行尾、断点与间距](process/PLANNING.md#应用重排和检查)
 
+## 3.1
+
+- [x] [长文章优先排完视口内的段落，支持首屏回调、取消和重新排版](INSTALL.md#长文章首屏优先)
+- [x] [复用连续汉字与混排行内的实测宽度，按前缀和计算宽度范围](process/MEASURE.md#混排行内的宽度复用)
+- [x] [按缺口和代价的下界筛选候选行，减少整段寻优需要的浏览器量测](process/PLANNING.md#何时需要量下一批候选)
+- [x] [按段合批查询浏览器断字结果，复用重复词的断点](process/PLANNING.md#系统和词典断字)
+- [x] [分别测量首屏和全文耗时，对照实际分行与字框](DEVELOPMENT.md#长文章首屏回归)
+
 ## 后续计划
 
 - [ ] 给自定义挤进推出决策函数提供更多上下文

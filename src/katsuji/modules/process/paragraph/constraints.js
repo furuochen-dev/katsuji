@@ -128,6 +128,13 @@ function visibleKind(unit) {
 }
 
 function annotateWordBreaks(block, units, breaks, hyphenate) {
+  const words = [], starts = [];
+  function mark(start, length, positions) {
+    for (const position of positions) {
+      const k = start + position;
+      breaks.set(k, { type: 'auto', glyph: hyphenGlyph(units[k - 1]), wordEnd: start + length });
+    }
+  }
   for (let i = 0; i < units.length;) {
     const first = units[i];
     const lang = first.piece.lang;
@@ -142,12 +149,16 @@ function annotateWordBreaks(block, units, breaks, hyphenate) {
     const wordUnits = units.slice(i, j);
     if (j - i >= 2 &&
         !wordUnits.some((u) => u.kind === 'soft' || u.piece.style.hyphens === 'none')) {
-      for (const position of hyphenate(wordUnits, block)) {
-        const k = i + position;
-        breaks.set(k, { type: 'auto', glyph: hyphenGlyph(units[k - 1]), wordEnd: j });
-      }
+      if (hyphenate.batch) {
+        words.push(wordUnits);
+        starts.push(i);
+      } else mark(i, wordUnits.length, hyphenate(wordUnits, block));
     }
     i = j;
+  }
+  if (words.length) {
+    const positions = hyphenate.batch(words, block);
+    words.forEach((word, i) => mark(starts[i], word.length, positions[i]));
   }
 }
 

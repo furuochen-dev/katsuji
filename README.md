@@ -4,6 +4,8 @@
 
 [安装](INSTALL.md) · [参与开发](DEVELOPMENT.md) · [路线图](ROADMAP.md)
 
+从 3.1.0 起，长文章可以用 [`await Katsuji.typeset(root, options)`](INSTALL.md#长文章首屏优先) 先排视口里的段落，再分批排完全文。现有页面仍可同步调用 `apply` 和 `applyHangAvoidance`。
+
 ## 从 2.x 升级
 
 请同时更新 `katsuji.js` 和 `katsuji.css`。3.0 默认对正文行长取整，并自动处理混排间距和断字，已有页面可能重新分行。需要保留原行长时设置 `snapToEm: false`，需要关闭自动断字时设置 `hyphenate: false`。

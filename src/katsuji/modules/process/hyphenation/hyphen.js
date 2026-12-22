@@ -20,12 +20,7 @@ function firstWrap(range, content, boundaries, last, lineHeight) {
   return lo;
 }
 
-function nativeOffsets(word, lang, block, css, boundaries, first, last) {
-  const document = block.ownerDocument;
-  const stage = document.createElement('div');
-  stage.style.cssText = 'all:initial;position:fixed;inset:0;inline-size:0;block-size:0;' +
-    'overflow:hidden;visibility:hidden;pointer-events:none';
-  const root = stage.attachShadow({ mode: 'closed' });
+function wordRuler(document, { word, lang, css }) {
   const ruler = document.createElement('div');
   // all:initial on the stage can reset the inherited hyphenation locale.
   // Put the language on each word, inside the isolated probe.
@@ -40,13 +35,13 @@ function nativeOffsets(word, lang, block, css, boundaries, first, last) {
   ruler.style.letterSpacing = css.letterSpacing;
   ruler.style.setProperty('hyphenate-limit-chars', css.getPropertyValue('hyphenate-limit-chars'));
   ruler.textContent = word + '-';
-  root.appendChild(ruler);
-  document.body.appendChild(stage);
-  try {
-    const found = new Set();
-    const lineHeight = ruler.getBoundingClientRect().height;
-    if (!lineHeight) return found;
-    const range = document.createRange();
+  return ruler;
+}
+
+function prepareWord(ruler, range, { word, boundaries, first, last }) {
+  const lineHeight = ruler.getBoundingClientRect().height;
+  const rows = [];
+  if (lineHeight) {
     const text = ruler.firstChild;
     const zoom = ruler.currentCSSZoom || 1;
     const advance = (from, to) => {
@@ -55,33 +50,65 @@ function nativeOffsets(word, lang, block, css, boundaries, first, last) {
       return range.getBoundingClientRect().width / zoom;
     };
     const hyphenWidth = advance(word.length, word.length + 1);
-    const rows = [];
     for (let i = first; i <= last; i++) {
       const width = advance(0, boundaries[i]) + hyphenWidth + 0.75;
       rows.push(width);
     }
-    // Keep a bounded set of full-word specimens. Write a batch of widths
-    // before reading any positions to avoid layout work between writes.
-    const probes = Array.from({ length: Math.min(rows.length, 32) }, () => {
-      const row = ruler.cloneNode(false);
-      row.style.cssText += ';line-break:auto;word-break:normal;overflow-wrap:normal;' +
-        '-webkit-hyphens:auto;hyphens:auto;white-space:normal;text-wrap:wrap;hyphenate-character:"-"';
-      row.textContent = word;
-      return row;
-    });
-    root.append(...probes);
-    for (let at = 0; at < rows.length; at += probes.length) {
-      const count = Math.min(rows.length - at, probes.length);
-      for (let i = 0; i < count; i++) probes[i].style.width = rows[at + i] + 'px';
-      for (let i = 0; i < count; i++) {
-        const probe = probes[i];
-        if (probe.getBoundingClientRect().height < 1.5 * lineHeight) continue;
-        const content = probe.firstChild;
-        const offset = firstWrap(range, content, boundaries, last, lineHeight);
-        if (offset >= first && offset <= last) found.add(boundaries[offset]);
+  }
+  const probes = Array.from({ length: Math.min(rows.length, batchSize) }, () => {
+    const row = ruler.cloneNode(false);
+    row.style.cssText += ';line-break:auto;word-break:normal;overflow-wrap:normal;' +
+      '-webkit-hyphens:auto;hyphens:auto;white-space:normal;text-wrap:wrap;hyphenate-character:"-"';
+    row.textContent = word;
+    return row;
+  });
+  return { probes, rows, lineHeight };
+}
+
+// Share layout reads across words, keeping at most 32 full word copies
+// live even when one unusually long word needs several batches.
+const batchSize = 32;
+
+function nativeOffsets(block, requests) {
+  if (!requests.length) return;
+  const document = block.ownerDocument;
+  const stage = document.createElement('div');
+  stage.style.cssText = 'all:initial;position:fixed;inset:0;inline-size:0;block-size:0;' +
+    'overflow:hidden;visibility:hidden;pointer-events:none';
+  const root = stage.attachShadow({ mode: 'closed' });
+  const range = document.createRange();
+  document.body.appendChild(stage);
+  try {
+    for (let i = 0; i < requests.length;) {
+      const words = [];
+      let total = 0;
+      while (i < requests.length) {
+        const entry = requests[i];
+        const trials = entry.last - entry.first + 1;
+        if (words.length && total + trials > batchSize) break;
+        words.push(entry);
+        total += trials;
+        i++;
+      }
+      const rulers = words.map(entry => wordRuler(document, entry));
+      root.replaceChildren(...rulers);
+      const group = words.map((entry, j) => prepareWord(rulers[j], range, entry));
+      root.append(...group.flatMap(row => row.probes));
+      for (let at = 0; at < total; at += batchSize) {
+        for (const { probes, rows } of group) {
+          for (let j = 0; j < probes.length && j + at < rows.length; j++) probes[j].style.width = rows[j + at] + 'px';
+        }
+        group.forEach(({ probes, rows, lineHeight }, k) => {
+          const { boundaries, first, last, found } = words[k];
+          for (let j = 0; j < probes.length && j + at < rows.length; j++) {
+            const probe = probes[j];
+            if (probe.getBoundingClientRect().height < 1.5 * lineHeight) continue;
+            const offset = firstWrap(range, probe.firstChild, boundaries, last, lineHeight);
+            if (offset >= first && offset <= last) found.add(boundaries[offset]);
+          }
+        });
       }
     }
-    return found;
   } finally {
     stage.remove();
   }
@@ -94,45 +121,51 @@ function minimum(value, fallback) {
 export function createHyphenator(hyphenate) {
   const custom = typeof hyphenate === 'function';
   const cache = new Map();
-  return (units, block) => {
-    const { lang, style: css } = units[0].piece;
-    if (!custom && (hyphenate === false || !lang)) return [];
-    const limit = css.getPropertyValue('hyphenate-limit-chars').trim();
-    const [total, before, after = before] = limit.split(/\s+/);
-    const first = Math.max(1, minimum(before, 2));
-    const last = units.length - Math.max(1, minimum(after, 2));
-    if (first > last || units.length < minimum(total, 5)) return [];
-    const word = units.map(unit => unit.text).join('');
-    const key = [lang, word, css.font, css.fontFamily, css.fontSize, css.fontKerning,
-      css.fontFeatureSettings, css.letterSpacing, limit].join('\0');
-    if (!cache.has(key)) {
-      // Count the same graphemes the planner uses. Only the dictionary and
-      // DOM Range APIs deal in UTF-16 offsets, never split a grapheme there.
+  function batch(groups, block) {
+    const requests = new Map();
+    const keys = groups.map(units => {
+      const { lang, style: css } = units[0].piece;
+      if (!custom && (hyphenate === false || !lang)) return;
+      const limit = css.getPropertyValue('hyphenate-limit-chars').trim();
+      const [total, before, after = before] = limit.split(/\s+/);
+      const first = Math.max(1, minimum(before, 2));
+      const last = units.length - Math.max(1, minimum(after, 2));
+      if (first > last || units.length < minimum(total, 5)) return;
+      const word = units.map(unit => unit.text).join('');
+      const key = [lang, word, css.font, css.fontFamily, css.fontSize, css.fontKerning,
+        css.fontFeatureSettings, css.letterSpacing, limit].join('\0');
+      if (cache.has(key) || requests.has(key)) return key;
       const boundaries = units.map(unit => unit.index - units[0].index);
       boundaries.push(word.length);
-      // A replacement dictionary need not run any layout probes. If the
-      // caller requests defaults, expose only usable UTF-16 positions.
+      requests.set(key, { word, lang, css, boundaries, first, last, found: new Set() });
+      return key;
+    });
+    if (!custom) nativeOffsets(block, [...requests.values()]);
+    for (const [key, request] of requests) {
+      const { word, lang, boundaries, first, last, found } = request;
+      // A custom dictionary runs in source order. It only pays for a
+      // browser measurement if it explicitly requests default offsets.
       let defaults;
-      function defaultSet() {
-        if (defaults) return defaults;
-        if (!lang) return new Set();
-        defaults = nativeOffsets(word, lang, block, css, boundaries, first, last);
-        if (!defaults.size && /^(en|en-US)(?:-u-.*)?$/i.test(lang)) {
-          for (const offset of englishOffsets(word)) defaults.add(offset);
-        }
-        return defaults;
-      }
       function getDefaultOffsets() {
-        const offsets = defaultSet();
-        return boundaries.slice(first, last + 1).filter(offset => offsets.has(offset));
+        if (!defaults) {
+          if (custom && lang) nativeOffsets(block, [request]);
+          if (!found.size && /^(en|en-US)(?:-u-.*)?$/i.test(lang)) {
+            for (const offset of englishOffsets(word)) found.add(offset);
+          }
+          defaults = boundaries.slice(first, last + 1).filter(offset => found.has(offset));
+        }
+        return defaults.slice();
       }
-      const offsets = custom ? new Set(hyphenate(word, lang, getDefaultOffsets) || []) : defaultSet();
+      const offsets = new Set(custom ? hyphenate(word, lang, getDefaultOffsets) || [] : getDefaultOffsets());
       const positions = [];
       for (let i = first; i <= last; i++) {
         if (offsets.has(boundaries[i])) positions.push(i);
       }
       cache.set(key, positions);
     }
-    return cache.get(key);
-  };
+    return keys.map(key => cache.get(key) || []);
+  }
+  const lookup = (units, block) => batch([units], block)[0];
+  if (!custom && hyphenate !== false) lookup.batch = batch;
+  return lookup;
 }

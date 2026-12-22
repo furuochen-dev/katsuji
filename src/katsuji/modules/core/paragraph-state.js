@@ -1,5 +1,6 @@
 /** 一轮排版的行进度和可撤销编辑。初次扫描、重排、复位共用。 */
 export const steps = new WeakMap();
+export const runs = new WeakMap();
 const blockSelector = 'p, h1, h2, h3, h4, h5, h6, li';
 
 export function typesetBlocks(root) {
@@ -12,6 +13,8 @@ export function typesetBlocks(root) {
 }
 
 export function clearProgress(root) {
+  runs.get(root)?.abort();
+  runs.delete(root);
   steps.delete(root);
   if (root.nodeType !== 1) return;
   root.removeAttribute('data-ts-step-phase');

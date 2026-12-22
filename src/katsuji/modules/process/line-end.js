@@ -366,6 +366,7 @@ function layoutOptsFrom(layout, L, frozenHeadCharCounts) {
   if (!layout) return { frozenHeadCharCounts: frozen };
   return {
     frozenHeadCharCounts: frozen,
+    headLimit: L + 3,
     emPx: layout.emPx,
     maxPx: layout.maxPx,
     indentEm: layout.indentEm,

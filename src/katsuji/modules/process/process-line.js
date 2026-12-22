@@ -57,7 +57,7 @@ function frozenCountsForLine(hint, L) {
   return hint.headCharCounts.slice();
 }
 
-function liveLine(block, L, hangOpts, layoutHint, paragraph) {
+function liveLine(block, L, hangOpts, layoutHint, paragraph, incremental) {
   const hp = resolveHangingPunctuation(hangOpts.hangingPunctuation);
   var frozen = frozenCountsForLine(layoutHint, L);
   var metrics = layoutHint && layoutHint.metrics ? layoutHint.metrics : null;
@@ -65,6 +65,9 @@ function liveLine(block, L, hangOpts, layoutHint, paragraph) {
   function relayout() {
     var next = buildBlockLayout(block, {
       frozenHeadCharCounts: frozen,
+      // The current and following lines need three heads, including
+      // the one just beyond them. Public stepping exposes the full list.
+      headLimit: incremental ? L + 3 : Infinity,
       emPx: metrics && metrics.emPx,
       maxPx: metrics && metrics.maxPx,
       indentEm: metrics && metrics.indentEm,
@@ -103,7 +106,7 @@ function liveLine(block, L, hangOpts, layoutHint, paragraph) {
 
   function interior() {
     if (!layout || L >= layout.heads.length) return;
-    if (glueTwoEmKeepPairs(block)) layout = relayout() || layout;
+    if (glueTwoEmKeepPairs(block, null, layout.items)) layout = relayout() || layout;
     if (layout && L + 1 < layout.heads.length) preCombo = snapshotLinePair(layout, L);
     var comboPass = 0;
     while (comboPass++ < 8) {
@@ -207,11 +210,11 @@ function liveLine(block, L, hangOpts, layoutHint, paragraph) {
   };
 }
 
-export function processLine(block, L, hangOpts = hangConfig, layoutHint, paragraph) {
+export function processLine(block, L, hangOpts = hangConfig, layoutHint, paragraph, incremental = false) {
   applyPunctForElement(block);
   const line = paragraph?.lineAt
     ? paragraph.lineAt(L)
-    : liveLine(block, L, hangOpts || hangConfig, layoutHint, paragraph);
+    : liveLine(block, L, hangOpts || hangConfig, layoutHint, paragraph, incremental);
   if (!line) return null;
   const steps = lineStepPlan(L, line.count, { lineEndsBeforeBr: line.hard });
   if (steps.step3) line.start();

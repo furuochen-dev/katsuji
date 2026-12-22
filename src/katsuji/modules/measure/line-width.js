@@ -312,7 +312,8 @@ export function buildBlockLayout(block, opts) {
   if (emPx <= 0 || maxPx <= 0) return null;
   var items = flattenParagraph(block);
   var vertical = opts.vertical != null ? !!opts.vertical : hasVerticalInlineAxis(block);
-  var heads = findLineFirstCharIndices(items, vertical, opts.frozenHeadCharCounts, writingModeOf(block));
+  var heads = findLineFirstCharIndices(items, vertical, opts.frozenHeadCharCounts,
+    writingModeOf(block), maxPx / emPx, opts.headLimit);
   var lineStartsAfterBr = lineStartsAfterBrFromHeads(items, heads);
   return {
     block: block,

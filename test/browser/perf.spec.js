@@ -120,6 +120,55 @@ test.describe('性能探针', function () {
   });
 });
 
+test('长文首屏、下一帧和全文分别计时，核对每段实际分行', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 720 });
+  await openHost(page);
+  const info = await page.evaluate(async () => {
+    const root = document.createElement('article');
+    root.lang = 'en';
+    root.style.cssText = 'font:18px/1.6 Georgia,serif;inline-size:540px';
+    const text = '讨论中文和 <em>Latin typography</em> 的网页排版时，我们常比较不同字体的 kerning、字面和行距。' +
+      '<b>Vertical writing</b> 允许页面根据屏幕方向选择横排或竖排，不同的 writing modes 也会改变段落的宽度。试读这一节，再去看下一段。';
+    root.innerHTML = Array.from({ length: 24 }, (_, i) =>
+      '<p style="margin:0 0 14px">' + '甲乙丙丁戊己庚辛'[i % 8] + text + '</p>').join('');
+    document.getElementById('host').replaceWith(root);
+    const blocks = [...root.children];
+    void root.offsetHeight;
+    await document.fonts.ready;
+    const visible = blocks.filter(p => p.getBoundingClientRect().top < innerHeight).length;
+    const original = blocks.map(p => p.textContent);
+    let first, frame;
+    const start = performance.now();
+    const done = await Katsuji.typeset(root, {
+      onFirstScreen() {
+        first = performance.now() - start;
+        requestAnimationFrame(() => { frame = performance.now() - start; });
+      },
+    });
+    const total = performance.now() - start;
+    // Read the rendered text only after timing. Break glyphs and spaces
+    // may disappear or be added when a line is split.
+    const content = s => s.replace(/[\s\u00ad\u2010-]/gu, '');
+    let lines = 0;
+    for (const [i, p] of blocks.entries()) {
+      const rows = Katsuji.measureBlockVisualLines(p).lines;
+      if (!p.isConnected || rows.length < 2 || !Katsuji.measurePlannedLines(p).length ||
+          content(rows.map(r => r.text).join('')) !== content(original[i])) {
+        throw Error('长文第 ' + (i + 1) + ' 段缺少排版结果或正文不完整');
+      }
+      lines += rows.length;
+    }
+    return { done, visible, paragraphs: blocks.length, lines, first, frame, total };
+  });
+  console.log('KATSUJI_ARTICLE_MS', JSON.stringify(info));
+  expect(info.done).toBe(true);
+  expect(info.visible).toBeGreaterThan(0);
+  expect(info.visible).toBeLessThan(info.paragraphs);
+  expect(info.first).toBeGreaterThanOrEqual(0);
+  expect(info.frame).toBeGreaterThanOrEqual(info.first);
+  expect(info.total).toBeGreaterThanOrEqual(info.frame);
+});
+
 test('长词分批查询系统断字，限制同屏副本和分片读取，重复查询复用断点', async ({ page }) => {
   await openHost(page);
   const result = await page.evaluate(async () => {

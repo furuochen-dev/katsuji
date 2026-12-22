@@ -3,13 +3,11 @@ import { alignmentTolerance, capacities, distribute, fitLine } from './fit.js';
 
 function candidateRows(points, targetFor, measure, allowOverflow, em, local) {
   const rows = points.map(() => []);
-  const reachable = new Uint8Array(points.length);
   const rejected = local ? [] : null;
-  reachable[0] = 1;
-  for (let i = 0; i < points.length - 1; i++) {
-    if (!reachable[i]) continue;
-    const start = points[i];
-    const target = targetFor(start);
+  // An unvisited row has no entry. For a visited row, retain only
+  // endpoints that still need a whole-line probe and their lower bounds.
+  const remaining = Array(points.length);
+  function endpoints(i, start, target, take) {
     let limit = points.length;
     if (measure.lowerBound) {
       let lo = i + 1;
@@ -22,8 +20,43 @@ function candidateRows(points, targetFor, measure, allowOverflow, em, local) {
       // A local decider also needs the actual overrun of the next group.
       limit = local ? Math.min(points.length, lo + 1) : allowOverflow ? Math.max(i + 2, lo) : lo;
     }
-    if (measure.warm) measure.warm(start, points.slice(i + 1, limit), target);
+    const ends = points.slice(i + 1, limit);
+    const overflows = !local && !allowOverflow && measure.overflows?.(start, ends, target);
+    const deferred = take && measure.deferLines?.(start,
+      overflows?.size ? ends.filter(end => !overflows.has(end)) : ends, target);
+    const now = [], later = new Map();
     for (let j = i + 1; j < limit; j++) {
+      const end = points[j];
+      if (overflows && overflows.has(end)) continue;
+      if (take) {
+        const { gap = 0, cost = 0 } = deferred?.get(end) ?? {};
+        const bound = { gap, cost: j === points.length - 1 ? cost : breakCost(start, end, cost) };
+        if (!take(bound, j)) {
+          later.set(j, bound);
+          continue;
+        }
+      }
+      now.push(j);
+    }
+    remaining[i] = later;
+    return now;
+  }
+
+  function expand(i, take) {
+    const rest = remaining[i];
+    if (rest && !rest.size) return rows[i];
+    const start = points[i];
+    const target = targetFor(start);
+    const indices = rest ? [] : endpoints(i, start, target, take);
+    if (rest) {
+      for (const [j, bound] of rest) {
+        if (take && !take(bound, j)) continue;
+        indices.push(j);
+        rest.delete(j);
+      }
+    }
+    if (measure.warm && indices.length) measure.warm(start, indices.map(j => points[j]), target);
+    for (const j of indices) {
       const end = points[j];
       const terminal = j === points.length - 1;
       if (!terminal && end.visibleEnd != null && start.nextVisibleStart >= end.visibleEnd) continue;
@@ -51,10 +84,11 @@ function candidateRows(points, targetFor, measure, allowOverflow, em, local) {
         const emergency = Number(end.type === 'emergency');
         rows[i].push({ j, terminal, gap, emergency, line: { start, end, target, measured, first: i === 0, fit: option } });
       }
-      reachable[j] = 1;
     }
+    if (rest && indices.length) rows[i].sort((a, b) => a.j - b.j);
+    return rows[i];
   }
-  return { rows, rejected };
+  return { rows, rejected, expand, remaining };
 }
 
 // Work backwards so each candidate already has a complete continuation.
@@ -131,9 +165,101 @@ function localLines(rows, rejected, em, decider) {
   return lines;
 }
 
+// All aligned paths outrank those with a gap. Search their prefixes by
+// (number of lines using Han spacing, cost). An unopened batch is itself
+// a queue entry ordered by the cheapest possible aligned edge in it.
+const costTolerance = 1e-9;
+// Only the lower bound orders the queue. This interval groups nearby
+// costs in a single browser read and has no effect on the objective.
+const batchCost = 1 / 4;
+
+function findAlignedPath({ rows, expand, remaining }) {
+  const count = rows.length;
+  const last = count - 1;
+  const cost = new Float64Array(count).fill(Infinity);
+  const han = new Float64Array(count).fill(Infinity);
+  cost[0] = han[0] = 0;
+  const open = new Map([[0, { i: 0, lines: 0, price: 0 }]]);
+  // Each relaxation in the final pass can prefer a near-tie. Bound the
+  // accumulated drift by one tolerance per possible edge.
+  const margin = count * count * costTolerance;
+  function dominated(j, n, c) {
+    return n > han[j] || (n === han[j] && c > cost[j] + margin);
+  }
+  while (open.size) {
+    let next;
+    for (const entry of open.values()) {
+      if (!next || entry.lines < next.lines ||
+          (entry.lines === next.lines && entry.price < next.price)) next = entry;
+    }
+    const { i, lines, price, limit = batchCost } = next;
+    if (dominated(last, lines, price)) break;
+    open.delete(i);
+    // Every route to j has the same possible continuations. Keep ties
+    // for the source-order pass, including its accumulated tolerance.
+    const take = (bound, j) => han[i] + Number(bound.gap > 0) === lines &&
+      bound.cost <= limit && !dominated(j, lines, cost[i] + bound.cost);
+    for (const { j, gap, line } of expand(i, take)) {
+      if (gap) continue;
+      const n = han[i] + Number(line.fit.hanAdjustment > 0);
+      const c = cost[i] + lineCost(line);
+      if (n > han[j] || (n === han[j] && c >= cost[j])) continue;
+      han[j] = n;
+      cost[j] = c;
+      if (j !== last) open.set(j, { i: j, lines: n, price: c });
+    }
+    let min = Infinity, extra = Infinity;
+    for (const [j, bound] of remaining[i]) {
+      const n = Number(bound.gap > 0);
+      if (dominated(j, han[i] + n, cost[i] + bound.cost)) continue;
+      if (n < extra || (n === extra && bound.cost < min)) {
+        extra = n;
+        min = bound.cost;
+      }
+    }
+    if (Number.isFinite(min)) {
+      open.set(i, { i, lines: han[i] + extra, price: cost[i] + min, limit: min + batchCost });
+    }
+  }
+  return Number.isFinite(cost[last]);
+}
+
+// Only a path whose every edge fits the current gap limit can win once
+// one such path reaches the end. A short automatic split is the exception:
+// a wider-gap continuation may keep the whole word viable and veto it.
+// In that case restore full reachability before applying preferWholeWords.
+function minimax({ rows, expand, remaining }, limit, local) {
+  const last = rows.length - 1;
+  for (;;) {
+    const reachable = new Uint8Array(rows.length);
+    reachable[0] = 1;
+    let next = Infinity;
+    let checkWords = false;
+    const take = Number.isFinite(limit) ? bound => bound.gap <= limit || Number.isFinite(bound.cost) : null;
+    for (let i = 0; i < last; i++) {
+      if (!reachable[i]) continue;
+      for (const { j, gap, line } of expand(i, take)) {
+        if (gap > limit) {
+          next = Math.min(next, gap);
+          continue;
+        }
+        reachable[j] = 1;
+        if (line.end.type === 'auto' && line.fit.residual > alignmentTolerance) checkWords = true;
+      }
+      for (const bound of remaining[i].values()) next = Math.min(next, bound.gap);
+    }
+    if (!take || (!checkWords && (reachable[last] || !Number.isFinite(next)))) return pruneRows(rows, local);
+    limit = checkWords ? Infinity : Math.max(next, 2 * limit);
+  }
+}
+
 export function planLines(points, targetFor, measure, { allowOverflow = false, em = 16, strategyDecider } = {}) {
-  const { rows, rejected } = candidateRows(points, targetFor, measure, allowOverflow, em, !!strategyDecider);
-  const worst = pruneRows(rows, !!strategyDecider);
+  const graph = candidateRows(points, targetFor, measure, allowOverflow, em, !!strategyDecider);
+  const { rows, rejected } = graph;
+  const ordinary = !strategyDecider && !allowOverflow && points.length > 1 && !points.some(p => p.type === 'emergency');
+  const aligned = ordinary && findAlignedPath(graph);
+  const limit = ordinary && measure.deferLines ? em : Infinity;
+  const worst = aligned ? 0 : minimax(graph, limit, !!strategyDecider);
   if (!Number.isFinite(worst)) return null;
   const lines = strategyDecider ? localLines(rows, rejected, em, strategyDecider) : optimalLines(rows, worst);
   if (!lines) return null;
@@ -143,13 +269,16 @@ export function planLines(points, targetFor, measure, { allowOverflow = false, e
 
 // The start is the preceding break. All information needed to charge for
 // consecutive splits and an isolated ending belongs to this edge.
+function breakCost(start, end, cost) {
+  return cost + 1 / 8 + (end.type === 'auto' ? 1 + Number(start.type === 'auto') : 0);
+}
+
 export function lineCost({ start, end, first, measured, fit, target }) {
-  const split = start.type === 'auto';
   if (end.type !== 'end' && end.type !== 'hard') {
-    return fit.cost + 1 / 8 + (end.type === 'auto' ? 1 + Number(split) : 0);
+    return breakCost(start, end, fit.cost);
   }
   if (first || end.type === 'hard') return fit.cost;
-  const fragment = split && start.wordEnd != null && start.wordEnd === end.contentEnd;
+  const fragment = start.type === 'auto' && start.wordEnd != null && start.wordEnd === end.contentEnd;
   const single = end.endsWithSquare && end.contentEnd === start.nextVisibleStart + 1;
   const shortage = Math.max(0, 1 - 3 * measured.width / target);
   return fit.cost + Number(fragment || !!single) + shortage ** 2;
@@ -158,7 +287,7 @@ export function lineCost({ start, end, first, measured, fit, target }) {
 function better(a, b) {
   if (!b) return true;
   if (a.hanLines !== b.hanLines) return a.hanLines < b.hanLines;
-  if (Math.abs(a.cost - b.cost) > 1e-9) return a.cost < b.cost;
+  if (Math.abs(a.cost - b.cost) > costTolerance) return a.cost < b.cost;
   return a.automatic < b.automatic;
 }
 

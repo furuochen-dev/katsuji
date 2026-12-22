@@ -1,6 +1,6 @@
 {
   "name": "katsuji",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "CJKV Automatic Dynamic Typesetting Engine",
   "private": false,
   "type": "module",

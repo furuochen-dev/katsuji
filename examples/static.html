@@ -36,8 +36,7 @@
     <script src="../dist/katsuji.js"></script>
     <script>
       var root = document.getElementById('article');
-      Katsuji.apply(root);
-      Katsuji.applyHangAvoidance(root);
+      Katsuji.typeset(root).catch(console.error);
     </script>
   </body>
 </html>
