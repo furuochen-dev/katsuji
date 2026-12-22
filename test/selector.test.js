@@ -2,14 +2,44 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   decideHangStrategy,
+  selectHang,
   hangShareEm,
   hangAmountsEm,
   PULL_MAX_EM,
   PULL_MAX_SLACK_EM,
 } from '../src/katsuji/modules/process/typeset-rules.js';
-import { defaultStrategyDecider } from '../src/katsuji/modules/measure/line-width.js';
+import { defaultStrategyDecider, hangMarginEmPerGap } from '../src/katsuji/modules/measure/line-width.js';
+import { defaultDecider } from '../src/katsuji/modules/core/config.js';
 
 describe('selector', function () {
+  it('内置策略按半倍缝的权重选边，作者回调仍收到实际条数', function () {
+    const amounts = { pullAmountEm: 0.3, pushAmountEm: 0.2 };
+    const choose = decide => selectHang(decide, amounts, 1, 1, 1, 0.5);
+    assert.equal(choose(defaultDecider), 'pull');
+    assert.equal(choose(defaultStrategyDecider('push')), 'pull');
+    assert.equal(choose(null), 'pull');
+    assert.equal(choose((...args) => {
+      assert.deepEqual(args, [0.3, 1, 0.2, 1]);
+      return defaultDecider(...args);
+    }), 'push');
+    const equal = { pullAmountEm: 0.4, pushAmountEm: 0.2 };
+    for (const tie of ['pull', 'push']) {
+      assert.equal(selectHang(defaultStrategyDecider(tie), equal, 1, 1, 1, 0.5), tie);
+    }
+  });
+
+  it('只剩半倍缝时，选择与写缝都不能把逐行上限当作整格的份额', function () {
+    const choose = amount => selectHang(defaultDecider, { pullAmountEm: amount, pushAmountEm: 0.8 }, 1, 1, 0.5, 1);
+    assert.equal(choose(0.305), 'pull');
+    assert.equal(choose(0.306), 'push');
+    const result = hangMarginEmPerGap({ maxEm: 5 }, 0, 0, {
+      lineEm: 5, pullBaseEm: 0.5, measuredMaxEm: 5.25, pushBaseEm: 1,
+      pullGapCount: 1, pullGapWeight: 0.5, pushGapCount: 1, strategyDecider: defaultDecider,
+    });
+    assert.equal(result.usedPushFallback, false);
+    assert.equal(result.em, '-0.501em');
+  });
+
   it('压入量 ≤ 0 仍压入；> 0 须有缝且不超过 0.6em（允许多 0.01）', function () {
     assert.equal(decideHangStrategy(0.6, 1, 0.8, 1), 'pull');
     assert.equal(decideHangStrategy(0.61, 1, 0.8, 1), 'pull');

@@ -1,18 +1,33 @@
 /** 段落 → 行项序列（char/gap）+ 视觉分行 + 按界收 gap */
 import { doc } from '../env.js';
-import { shouldSkipTextParent } from '../core/dom-util.js';
-import { rectLinePos, rectLineThick } from '../core/flow.js';
+import { combinedUpright, outsideTextFlow, shouldSkipTextParent } from '../core/dom-util.js';
+import { rectLinePos, rectLineThick, hasVerticalInlineAxis, writingModeOf } from '../core/flow.js';
+import { paragraphFor } from '../core/paragraph-state.js';
 
 export function flattenParagraph(block) {
   var items = [];
+  const view = block.ownerDocument?.defaultView;
+  const source = paragraphFor(block)?.source;
+  let afterBreak = false;
 
-  function walk(node) {
+  function walk(node, combined) {
     if (node.nodeType === Node.TEXT_NODE) {
-      if (shouldSkipTextParent(node.parentElement)) return;
+      if (shouldSkipTextParent(node.parentElement, !!source)) return;
       // DOM Range 要 UTF-16 偏移，行项本身按码点计。
       var offset = 0;
       for (var ch of node.nodeValue) {
-        items.push({ type: 'char', node: node, offset: offset, ch: ch });
+        const item = { type: 'char', node: node, offset: offset, ch: ch };
+        if (combined) item.combined = combined;
+        if (afterBreak && isHeadChar(ch)) {
+          item.breakBefore = true;
+          afterBreak = false;
+        }
+        if (!combined && ch === '\n' && view && !node.parentElement.closest('[data-ts-plan-gap]')) {
+          const css = view.getComputedStyle(node.parentElement);
+          if (/^(pre|pre-wrap|pre-line|break-spaces)$/.test(css.whiteSpace) ||
+              /^(preserve|preserve-breaks|break-spaces)$/.test(css.whiteSpaceCollapse)) afterBreak = true;
+        }
+        items.push(item);
         offset += ch.length;
       }
       return;
@@ -21,9 +36,21 @@ export function flattenParagraph(block) {
     var tag = node.tagName;
     if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEXTAREA' || tag === 'NOSCRIPT') return;
     if (tag === 'RT' || tag === 'RP' || tag === 'RTC') return;
+    if (view && !node.classList?.contains('ts-gap')) {
+      const style = view.getComputedStyle(node);
+      if (outsideTextFlow(style)) return;
+      // An unbreakable planning unit (e.g. inline code) need not be a
+      // separate formatting context. Only real boxes own their inner lines.
+      const independent = /^(inline-block|inline-flex|inline-grid|inline-table|inline (flow-root|flex|grid|table))$/.test(style.display);
+      if (!combined && (combinedUpright(style) || (independent &&
+          !node.matches('.ts-half-punct,.ts-line-end-half,[data-ts-line-start-nowrap],[data-ts-plan-punct],[data-ts-plan-gap]')))) {
+        combined = node;
+      }
+      if (!combined && (node.hasAttribute('data-ts-plan-break') || node.hasAttribute('data-ts-soft-break'))) afterBreak = true;
+    }
     if (tag === 'BR') {
       // 作者 <br>：硬断行界。引擎自插的 br.ts-br 不记入 item 流。
-      if (!(node.classList && node.classList.contains('ts-br'))) {
+      if (!combined && !(node.classList && node.classList.contains('ts-br'))) {
         items.push({ type: 'br', el: node });
       }
       return;
@@ -34,7 +61,7 @@ export function flattenParagraph(block) {
     }
     var c = node.firstChild;
     while (c) {
-      walk(c);
+      walk(c, combined);
       c = c.nextSibling;
     }
   }
@@ -81,37 +108,102 @@ export function headCharCountsFromHeads(items, heads) {
 
 var measureRange = null;
 
-export function getItemRect(item) {
+export function getItemRect(item, startOffset = item.offset) {
   if (item.type === 'char') {
+    // An atomic inline occupies a single position in the outer flow, even
+    // when its contents run in a different direction (e.g. text-combine).
+    if (item.combined) return item.combined.getBoundingClientRect();
     var documentRef = item.node.ownerDocument || doc;
     if (!measureRange || measureRange.startContainer.ownerDocument !== documentRef) {
       measureRange = documentRef.createRange();
     }
     var range = measureRange;
-    range.setStart(item.node, item.offset);
+    range.setStart(item.node, startOffset);
     range.setEnd(item.node, item.offset + item.ch.length);
+    if (startOffset !== item.offset) {
+      // A trial fit can move the last glyph into a different line.
+      const fragments = range.getClientRects();
+      if (fragments.length) return fragments[fragments.length - 1];
+    }
     return range.getBoundingClientRect();
   }
   return item.el.getBoundingClientRect();
 }
 
-function measureHeadsFrom(items, vertical, startAt, prefixHeads) {
+export function charItemRubyEl(item) {
+  if (!item || item.type !== 'char' || !item.node || !item.node.parentElement) return null;
+  var el = item.node.parentElement;
+  const ruby = el.closest ? el.closest('ruby') : null;
+  const parent = ruby?.parentElement;
+  return parent?.hasAttribute('data-ts-jukugo-base') ? parent.parentElement : ruby;
+}
+
+export function rubyFragmentRect(ruby, sampleItem, vertical = hasVerticalInlineAxis(ruby)) {
+  var rects = ruby.getClientRects();
+  if (!rects.length) return ruby.getBoundingClientRect();
+  if (rects.length === 1) return rects[0];
+  var sample = getItemRect(sampleItem);
+  var mid = rectLinePos(sample, vertical) + rectLineThick(sample, vertical) / 2;
+  var i;
+  for (i = 0; i < rects.length; i++) {
+    var pos = rectLinePos(rects[i], vertical);
+    var thick = rectLineThick(rects[i], vertical);
+    if (mid >= pos && mid <= pos + thick) return rects[i];
+  }
+  var best = rects[0];
+  var bestDist = Math.abs(rectLinePos(rects[0], vertical) + rectLineThick(rects[0], vertical) / 2 - mid);
+  for (i = 1; i < rects.length; i++) {
+    var d = Math.abs(rectLinePos(rects[i], vertical) + rectLineThick(rects[i], vertical) / 2 - mid);
+    if (d < bestDist) {
+      best = rects[i];
+      bestDist = d;
+    }
+  }
+  return best;
+}
+
+function measureHeadsFrom(items, vertical, startAt, prefixHeads, mode) {
   var heads = prefixHeads ? prefixHeads.slice() : [];
   var prevPos = null;
   var prevThick = 0;
+  var prevStart = null;
+  var prevEnd = null;
   var vert = !!vertical;
+  const reverse = vert && (mode || writingModeOf(items[startAt]?.node?.parentElement)) === 'sideways-lr';
+  let hard = false;
+  let node, ruby;
   for (var i = startAt; i < items.length; i++) {
+    if (items[i].type === 'br') hard = true;
     if (items[i].type !== 'char') continue;
     if (!isHeadChar(items[i].ch)) continue;
-    var r = getItemRect(items[i]);
-    if (prevPos === null) {
+    // A short base centered under a long reading can start exactly where
+    // the preceding line ended. Use the fragment that owns this base.
+    if (node !== items[i].node) {
+      node = items[i].node;
+      ruby = !items[i].combined && charItemRubyEl(items[i]);
+    }
+    const r = ruby ? rubyFragmentRect(ruby, items[i], vert) : getItemRect(items[i]);
+    if (!r.width && !r.height) continue;
+    var start = !vert ? r.left : reverse ? -r.bottom : r.top;
+    if (prevPos === null || hard) {
       heads.push(i);
     } else {
       var thick = rectLineThick(r, vert);
       var tol = Math.max(5, Math.max(thick, prevThick) * 0.35);
-      if (Math.abs(rectLinePos(r, vert) - prevPos) > tol) heads.push(i);
+      // Superscripts, subscripts and font changes can move in the cross
+      // axis while advancing on one line. A real break can also be followed
+      // by indentation, so compare its physical line position independently.
+      const pos = rectLinePos(r, vert);
+      const overlap = pos < prevPos + prevThick && prevPos < pos + thick;
+      // A large vertical-align can put adjacent glyphs entirely outside
+      // each other's box. Their inline edges still meet (Range may snap).
+      const advancing = start > prevStart && (overlap || Math.abs(start - prevEnd) < 1);
+      if (items[i].breakBefore ? pos !== prevPos : !advancing && Math.abs(pos - prevPos) > tol) heads.push(i);
     }
+    hard = false;
     prevPos = rectLinePos(r, vert);
+    prevStart = start;
+    prevEnd = !vert ? r.right : reverse ? -r.top : r.bottom;
     prevThick = rectLineThick(r, vert);
   }
   var kept = [];
@@ -123,7 +215,7 @@ function measureHeadsFrom(items, vertical, startAt, prefixHeads) {
 }
 
 /** frozenHeadCharCounts：已排完行的行头（第几个实字）。从最后一项起重新量。 */
-export function findLineFirstCharIndices(items, vertical, frozenHeadCharCounts) {
+export function findLineFirstCharIndices(items, vertical, frozenHeadCharCounts, mode) {
   var frozen = frozenHeadCharCounts && frozenHeadCharCounts.length ? frozenHeadCharCounts : null;
   if (frozen) {
     var prefix = [];
@@ -137,10 +229,10 @@ export function findLineFirstCharIndices(items, vertical, frozenHeadCharCounts) 
       prefix.push(idx);
     }
     if (ok) {
-      return measureHeadsFrom(items, vertical, prefix[prefix.length - 1], prefix.slice(0, -1));
+      return measureHeadsFrom(items, vertical, prefix[prefix.length - 1], prefix.slice(0, -1), mode);
     }
   }
-  return measureHeadsFrom(items, vertical, 0, []);
+  return measureHeadsFrom(items, vertical, 0, [], mode);
 }
 
 export function lineItemBounds(items, heads, lineIndex) {
@@ -285,31 +377,13 @@ export function collectGapsBetween(items, startIncl, endIncl, opts) {
   return filtered;
 }
 
-/**
- * 第 5 步可调缝：压入、推出都只走行内；行尾后面那条不摊。
- * 推出行最末按推完留下来的最后一字（stayEndIdx）算。
- * @param {number} [stayEndIdx] 推完后留在本行的最后一字；缺省等于 lastIdx
- */
-export function collectLineEndHangGaps(items, range, lastIdx, stayEndIdx) {
-  var interiorGaps = [];
-  var trailingGaps = [];
-  var pushGaps = [];
-  if (lastIdx >= 0 && range) {
-    interiorGaps = collectGapsBetween(items, range.startIndex, lastIdx, {
-      omitLineStart: true,
-    });
-    trailingGaps = collectGapsBetween(items, lastIdx + 1, range.endIndex, {});
-  }
-  var pushEnd = stayEndIdx != null ? stayEndIdx : lastIdx;
-  if (pushEnd >= 0 && range) {
-    pushGaps = collectGapsBetween(items, range.startIndex, pushEnd, {
-      omitLineStart: true,
-    });
-  }
+// Use the last character of this candidate for both pulls and pushes.
+// Only a real, settled line can also have trailing gaps to clear.
+export function collectLineEndHangGaps(items, range, lastIdx, removedGaps) {
+  if (!range || lastIdx < range.startIndex) return { interiorGaps: [], trailingGaps: [] };
+  const interior = collectGapsBetween(items, range.startIndex, lastIdx, { omitLineStart: true });
   return {
-    interiorGaps: interiorGaps,
-    trailingGaps: trailingGaps,
-    pullGaps: interiorGaps,
-    pushGaps: pushGaps,
+    interiorGaps: removedGaps?.size ? interior.filter(gap => !removedGaps.has(gap)) : interior,
+    trailingGaps: collectGapsBetween(items, lastIdx + 1, range.endIndex),
   };
 }

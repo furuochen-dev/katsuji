@@ -1,6 +1,7 @@
 /** 熟语：`<jukugo>` 包一字一 ruby；`<ruby jukugo>` 已是一颗。关键字可配。 */
-import { lineItemBounds } from '../measure/paragraph-items.js';
-import { copyHostInlineSize, rectInline, isVerticalWritingMode } from './flow.js';
+import { copyProbeTree } from './probe-dom.js';
+import { lastSignificantCharIndexOnLine, lineItemBounds } from '../measure/paragraph-items.js';
+import { copyHostInlineSize, rectInline, hasVerticalInlineAxis } from './flow.js';
 
 export function resolveJukugoName(hangOpts) {
   var n = hangOpts && hangOpts.jukugo;
@@ -110,7 +111,7 @@ function fillGroupRuby(ruby, pairs, doc) {
   ruby.appendChild(rt);
 }
 
-export function probeJukugoRunWidthPx(rubies) {
+export function probeJukugoRunWidthPx(rubies, name = 'jukugo') {
   if (!rubies || !rubies.length) return 0;
   var first = rubies[0];
   if (
@@ -119,19 +120,19 @@ export function probeJukugoRunWidthPx(rubies) {
       (first.getAttribute && first.getAttribute('data-ts-jukugo-merged') === '1') ||
       rubyPairs(first).length < 2)
   ) {
-    var live = rectInline(first.getBoundingClientRect(), isVerticalWritingMode(first));
+    var live = rectInline(first.getBoundingClientRect(), hasVerticalInlineAxis(first));
     return live > 0 ? live : 0;
   }
   var pairs = collectRubyPairs(rubies);
   if (pairs.length < 2 && rubies.length < 2) {
-    var own = rectInline(first.getBoundingClientRect(), isVerticalWritingMode(first));
+    var own = rectInline(first.getBoundingClientRect(), hasVerticalInlineAxis(first));
     return own > 0 ? own : 0;
   }
   var doc = first.ownerDocument;
   var host =
     (first.closest && first.closest('p, h1, h2, h3, h4, h5, h6, li')) || first.parentNode;
   if (!doc || !host || !host.parentNode) return 0;
-  var clone = host.cloneNode(true);
+  var clone = copyProbeTree(host);
   clone.style.position = 'absolute';
   clone.style.left = '-99999px';
   clone.style.top = '0';
@@ -139,33 +140,26 @@ export function probeJukugoRunWidthPx(rubies) {
   clone.style.pointerEvents = 'none';
   copyHostInlineSize(clone, host);
   host.parentNode.appendChild(clone);
-  var srcList = host.querySelectorAll('ruby');
-  var dstList = clone.querySelectorAll('ruby');
-  var run = [];
-  for (var i = 0; i < rubies.length; i++) {
-    var idx = -1;
-    for (var s = 0; s < srcList.length; s++) {
-      if (srcList[s] === rubies[i]) {
-        idx = s;
-        break;
-      }
-    }
-    if (idx >= 0 && dstList[idx]) run.push(dstList[idx]);
+  try {
+    const srcList = [...host.querySelectorAll('ruby')];
+    const dstList = clone.querySelectorAll('ruby');
+    const run = Array.from(rubies, ruby => dstList[srcList.indexOf(ruby)]).filter(Boolean);
+    if (!run.length) return 0;
+    const merged = mergeJukugoRubies(run, name);
+    if (!merged) return 0;
+    const width = rectInline(merged.getBoundingClientRect(), hasVerticalInlineAxis(merged));
+    return width > 0 ? width : 0;
+  } finally {
+    clone.remove();
   }
-  var w = 0;
-  if (run.length && (pairs.length >= 2 || rubies.length >= 2)) {
-    var merged = mergeJukugoRubies(run, null);
-    if (merged) w = rectInline(merged.getBoundingClientRect(), isVerticalWritingMode(merged));
-  }
-  if (clone.parentNode) clone.parentNode.removeChild(clone);
-  return w > 0 ? w : 0;
 }
 
 function isSkippableBetweenRubies(node) {
   if (!node) return false;
   if (node.nodeType === 3) return !String(node.nodeValue || '').replace(/\s+/g, '');
   if (node.nodeType !== 1) return true;
-  return !!(node.classList && node.classList.contains('ts-gap'));
+  return !!(node.classList && node.classList.contains('ts-gap')) ||
+    node.getAttribute?.('data-ts-plan-gap-kind') === 'source';
 }
 
 export function splitContiguousRubyRuns(rubies) {
@@ -218,7 +212,11 @@ export function contiguousJukugoRunOnLine(ruby, items, startIndex, endIndex, cha
   return all.indexOf(ruby) >= 0 ? [ruby] : [];
 }
 
-export function mergeJukugoRubies(rubies, name) {
+// Keep the actual nodes, including attributes, listeners, comments and the
+// whitespace between rubies. Serialized markup still has the stored pairs.
+const originalRuns = new WeakMap();
+
+export function mergeJukugoRubies(rubies, name, retainSource = false) {
   if (!rubies || !rubies.length) return null;
   var pairs = collectRubyPairs(rubies);
   if (pairs.length < 2 && rubies.length < 2) return null;
@@ -232,26 +230,40 @@ export function mergeJukugoRubies(rubies, name) {
   }
   merged.setAttribute('data-ts-jukugo-merged', '1');
   writeStoredPairs(merged, pairs, rubies.length === 1 ? 'B' : 'A');
-  fillGroupRuby(merged, pairs, doc);
+  if (!retainSource) fillGroupRuby(merged, pairs, doc);
   first.parentNode.insertBefore(merged, first);
   var node = first;
   var last = rubies[rubies.length - 1];
   var drop = [];
   while (node) {
     var next = node.nextSibling;
-    if (rubies.indexOf(node) >= 0 || isSkippableBetweenRubies(node)) drop.push(node);
+    if (retainSource || rubies.indexOf(node) >= 0 || isSkippableBetweenRubies(node)) drop.push(node);
     if (node === last) break;
     node = next;
   }
-  for (var j = 0; j < drop.length; j++) {
-    if (drop[j].parentNode) drop[j].parentNode.removeChild(drop[j]);
+  originalRuns.set(merged, drop);
+  if (retainSource) {
+    const base = doc.createElement('span');
+    base.setAttribute('data-ts-jukugo-base', '');
+    base.append(...drop);
+    const rt = doc.createElement('rt');
+    rt.setAttribute('data-ts-jukugo-reading', pairs.map(pair => pair.rt).join(''));
+    merged.append(base, rt);
+  } else {
+    for (const original of drop) original.remove();
   }
   return merged;
 }
 
-function unmergeOne(ruby) {
+export function unmergeOne(ruby) {
   var parent = ruby.parentNode;
   if (!parent) return;
+  const originals = originalRuns.get(ruby);
+  if (originals) {
+    ruby.replaceWith(...originals);
+    originalRuns.delete(ruby);
+    return;
+  }
   var doc = ruby.ownerDocument;
   var pairs = readStoredPairs(ruby) || rubyPairs(ruby);
   var from = ruby.getAttribute('data-ts-jukugo-from');
@@ -295,60 +307,46 @@ function canMergeRun(run) {
   return rubyPairs(run[0]).length >= 2 && !isAlreadyGroupRuby(run[0]);
 }
 
-function collectJukugoMergeRuns(layout, L, hangOpts, charItemRubyEl) {
-  if (!layout || !layout.items || L < 0 || L >= layout.heads.length) return [];
-  var name = resolveJukugoName(hangOpts);
-  var range = lineItemBounds(layout.items, layout.heads, L);
-  var wrappers = [];
-  var lone = [];
-  for (var i = range.startIndex; i <= range.endIndex && i < layout.items.length; i++) {
-    if (layout.items[i].type !== 'char') continue;
-    var ruby = charItemRubyEl(layout.items[i]);
-    if (!ruby) continue;
-    if (ruby.getAttribute && ruby.getAttribute('data-ts-jukugo-merged') === '1') continue;
-    if (isAlreadyGroupRuby(ruby)) continue;
-    var wrap = closestJukugoWrapper(ruby, name);
+// A browser may wrap between two pairs of a single marked ruby. Its
+// projected advance then counts the whole reading on both sides of the
+// decision. Resolve just this invalid split before comparing the two lines.
+export function mergeSplitJukugo(layout, L, hangOpts, charItemRubyEl) {
+  const { items, heads } = layout;
+  const next = heads[L + 1];
+  const ruby = charItemRubyEl(items[next]);
+  if (!ruby) return false;
+  const name = resolveJukugoName(hangOpts);
+  if (!rubyHasJukugoAttr(ruby, name) || !canMergeRun([ruby])) return false;
+  const last = lastSignificantCharIndexOnLine(items, heads[L], next);
+  if (charItemRubyEl(items[last]) !== ruby) return false;
+  return !!mergeJukugoRubies([ruby], name);
+}
+
+export function jukugoRuns(rubies, name) {
+  const wrappers = new Map();
+  const lone = [];
+  for (const ruby of new Set(rubies)) {
+    if (!ruby || ruby.getAttribute('data-ts-jukugo-merged') === '1') continue;
+    const wrap = closestJukugoWrapper(ruby, name);
     if (wrap) {
-      if (wrappers.indexOf(wrap) >= 0) continue;
-      wrappers.push(wrap);
-      continue;
-    }
-    if (rubyHasJukugoAttr(ruby, name) && rubyPairs(ruby).length >= 2) {
-      if (lone.indexOf(ruby) >= 0) continue;
-      lone.push(ruby);
-    }
+      if (!wrappers.has(wrap)) wrappers.set(wrap, []);
+      wrappers.get(wrap).push(ruby);
+    } else if (rubyHasJukugoAttr(ruby, name)) lone.push([ruby]);
   }
-  var out = [];
-  for (var w = 0; w < wrappers.length; w++) {
-    var all = jukugoRubiesOnLine(
-      wrappers[w],
-      layout.items,
-      range.startIndex,
-      range.endIndex,
-      charItemRubyEl,
-      name,
-    );
-    var runs = splitContiguousRubyRuns(all);
-    for (var r = 0; r < runs.length; r++) {
-      if (canMergeRun(runs[r])) out.push(runs[r]);
-    }
+  const runs = [...wrappers.values()].flatMap(splitContiguousRubyRuns);
+  return runs.concat(lone).filter(canMergeRun);
+}
+
+export function collectJukugoMergeRuns(layout, L, hangOpts, charItemRubyEl) {
+  if (!layout || !layout.items || L < 0 || L >= layout.heads.length) return [];
+  const range = lineItemBounds(layout.items, layout.heads, L);
+  const rubies = [];
+  for (let i = range.startIndex; i <= range.endIndex && i < layout.items.length; i++) {
+    if (layout.items[i].type === 'char') rubies.push(charItemRubyEl(layout.items[i]));
   }
-  for (var b = 0; b < lone.length; b++) {
-    if (canMergeRun([lone[b]])) out.push([lone[b]]);
-  }
-  return out;
+  return jukugoRuns(rubies, resolveJukugoName(hangOpts));
 }
 
 export function willMergeJukugoOnLine(layout, L, hangOpts, charItemRubyEl) {
   return collectJukugoMergeRuns(layout, L, hangOpts, charItemRubyEl).length > 0;
-}
-
-export function mergeJukugoOnLine(layout, L, hangOpts, charItemRubyEl) {
-  var runs = collectJukugoMergeRuns(layout, L, hangOpts, charItemRubyEl);
-  var name = resolveJukugoName(hangOpts);
-  var n = 0;
-  for (var r = 0; r < runs.length; r++) {
-    if (mergeJukugoRubies(runs[r], name)) n += 1;
-  }
-  return n;
 }

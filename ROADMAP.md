@@ -32,7 +32,18 @@
 - [x] 性能优化
 - [x] [按不可拆分组选择挤推候选，按实测占宽计算基数](process/TYPESET.md#按不可拆分组重构挤推)
 
+## 3.0
+
+- [x] [按字素和相邻内容统一生成不可拆分组、断点与间距](process/PLANNING.md#源文范围与断点)
+- [x] [正文行长默认按整数 em 取整，可用 `snapToEm: false` 关闭](INSTALL.md#正文行长)
+- [x] [统一逐行挤推、整段选行、同行熟语合成和撤销](process/TYPESET.md#实现索引)
+- [x] [标点侧空、词距和中西文交界按共同倍率伸缩，汉字补白可关闭](process/PLANNING.md#候选行如何量宽)
+- [x] [按整段最大缺口、汉字补白和实际间距变化选择断点](process/PLANNING.md#路径评分)
+- [x] [西文标点悬挂](process/PLANNING.md#西文标点悬挂)和按悬挂设置统一处理行尾断字符
+- [x] [通过 `hyphenate(word, lang, getDefaultOffsets)` 接入外部词典](process/PLANNING.md#系统和词典断字)
+- [x] [用 `measurePlannedLines` 和实际字框检查行尾、断点与间距](process/PLANNING.md#应用重排和检查)
+
 ## 后续计划
 
-- [ ] 标点符号挤进推出逻辑选择config给出context
-- [ ] 英文排版断字，Hyphenation等英文排版规则在混排下的兼容
+- [ ] 给自定义挤进推出决策函数提供更多上下文
+- [ ] [Pretext 量宽对照](process/PLANNING.md#量测加速的后续对照)

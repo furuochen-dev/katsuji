@@ -1,5 +1,13 @@
 /** @layer 0 DOM 工具 */
 
+export function outsideTextFlow(css) {
+  return css.display === 'none' || css.position === 'absolute' || css.position === 'fixed';
+}
+
+export function combinedUpright(css) {
+  return css.textCombineUpright === 'all' && css.writingMode.startsWith('vertical-');
+}
+
 /** `rt` / `rp` / `rtc`：注音本身，不当正文 */
 export function isRubyAnnotationParent(el) {
   if (!el || !el.closest) return false;
@@ -12,13 +20,13 @@ export function isInsideRuby(el) {
   return !!el.closest('ruby, rt, rp, rtc');
 }
 
-export function shouldSkipTextParent(el) {
+export function shouldSkipTextParent(el, includeInlineCode = false) {
   if (!el) return true;
   var tag = el.tagName;
   if (!tag) return true;
   tag = tag.toUpperCase();
   if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEXTAREA' || tag === 'NOSCRIPT') return true;
-  if (el.closest && el.closest('script, style, textarea, noscript, pre, code')) return true;
+  if (el.closest && el.closest(includeInlineCode ? 'script, style, textarea, noscript, pre' : 'script, style, textarea, noscript, pre, code')) return true;
   if (isRubyAnnotationParent(el)) return true;
   return false;
 }

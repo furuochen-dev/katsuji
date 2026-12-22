@@ -1,12 +1,12 @@
 /** 量一行视觉宽：缝之间连续正文整段 Range + 空（gap pm）− 半角 span 修正；hang/surplus 用此结果 */
 import { win, defaultRoot } from '../env.js';
 import { parseCssLengthToEm } from '../core/dom-util.js';
+import { naturalAdvance } from '../core/probe-dom.js';
 import {
-  isVerticalWritingMode,
+  hasVerticalInlineAxis,
+  writingModeOf,
   flowOf,
   rectInline,
-  rectLinePos,
-  rectLineThick,
   contentInlinePx,
   readCssPx,
   HANG_START_MAR,
@@ -17,20 +17,27 @@ import {
   headCharCountsFromHeads,
   lineStartsAfterBrFromHeads,
   lineEndsBeforeBrFromStarts,
+  isHardLineEnd,
   lineItemBounds,
+  lastSignificantCharIndexOnLine,
   lineCharsFromItems,
   getItemRect,
+  charItemRubyEl,
+  rubyFragmentRect,
 } from './paragraph-items.js';
 import { gapPmPx, lineGapPmSumsPx } from './gap-padding-margin.js';
 import {
   hangAmountsEm,
-  decideHangStrategy,
-  GAP_SHARE_MIN_EM,
+  hangShareEm,
+  pullLimitEm,
+  selectHang,
   lineMaxEm,
   isLayoutWhitespace,
 } from '../process/typeset-rules.js';
 import { hangPadEmFromBlock } from '../process/hanging-pad.js';
 import { hangConfig } from '../core/config.js';
+import { paragraphFor } from '../core/paragraph-state.js';
+import { blockInlineEnd, inlineStart, inlineEnd, markerInlineEnd } from '../process/paragraph/dom.js';
 import {
   resolveJukugoName,
   closestJukugoWrapper,
@@ -72,7 +79,8 @@ function charItemHalfSpanEl(item) {
 
 function halfEmSpanLayoutPx(span, emPx, glyphPx) {
   if (!span) return glyphPx;
-  if (span.getAttribute('data-ts-hang-end') === '1' || span.getAttribute('data-ts-hang-start') === '1') {
+  if (span.getAttribute('data-ts-hang-end') === '1') return readCssPx(span, HANG_START_MAR);
+  if (span.getAttribute('data-ts-hang-start') === '1') {
     return 0;
   }
   if (span.classList.contains('ts-half-punct')) {
@@ -108,7 +116,7 @@ function measureCharRunWidthPx(firstItem, lastItem, vertical) {
   return rectInline(range.getBoundingClientRect(), vertical);
 }
 
-function measureHalfEmCharAdjustPx(items, startIndex, endIndex, emPx, vertical, halfBoxes) {
+function measureHalfEmCharAdjustPx(items, startIndex, endIndex, emPx, vertical, zoom, halfBoxes) {
   var total = 0;
   var spanSeen = [];
   for (var i = startIndex; i <= endIndex && i < items.length; i++) {
@@ -122,7 +130,7 @@ function measureHalfEmCharAdjustPx(items, startIndex, endIndex, emPx, vertical, 
     for (var j = startIndex; j <= endIndex && j < items.length; j++) {
       if (items[j].type !== 'char') continue;
       if (charItemHalfSpanEl(items[j]) !== span) continue;
-      glyphPx += measureCharGlyphWidthPx(items[j], vertical);
+      glyphPx += measureCharGlyphWidthPx(items[j], vertical) / zoom;
     }
     var layoutW = halfEmSpanLayoutPx(span, emPx, glyphPx);
     total += glyphPx - layoutW;
@@ -130,53 +138,47 @@ function measureHalfEmCharAdjustPx(items, startIndex, endIndex, emPx, vertical, 
   return total;
 }
 
-function charItemRubyEl(item) {
-  if (!item || item.type !== 'char' || !item.node || !item.node.parentElement) return null;
-  var el = item.node.parentElement;
-  return el.closest ? el.closest('ruby') : null;
+// A hung mark starts at the text edge. A half-width box or a ruby fragment
+// ends there. For plain text use the Range ending at the last character.
+export function liveLineEdge(layout, range, includeNatural = false) {
+  const last = lastSignificantCharIndexOnLine(layout.items, range.startIndex, range.endIndex + 1);
+  if (last < 0) return null;
+  const item = layout.items[last];
+  const span = charItemHalfSpanEl(item);
+  const hanging = span?.hasAttribute('data-ts-hang-end') ? span : null;
+  // Pulling the last stop can consume the next line. The previous soft
+  // line still owns a hanging edge, even at paragraph end or before a br.
+  const natural = !hanging && isHardLineEnd(layout, range.lineIndex);
+  if (!includeNatural && natural) return null;
+  const ruby = charItemRubyEl(item);
+  // WebKit rounds partial ranges in vertical text, at the top in sideways-lr
+  // and sometimes at the bottom in bold runs. Keep the current line fragment.
+  let from = last;
+  if (!span && !ruby && !item.combined && layout.flow.vertical) {
+    while (from > range.startIndex && layout.items[from - 1].node === item.node) from--;
+  }
+  const measure = span ? () => span.getBoundingClientRect()
+    : ruby ? () => rubyFragmentRect(ruby, item) : () => getItemRect(item, layout.items[from].offset);
+  return { last, measure, hanging, natural };
 }
 
 function rubyFragmentWidthPx(ruby, sampleItem) {
-  var vertical = isVerticalWritingMode(ruby);
-  var rects = ruby.getClientRects();
-  if (!rects.length) return rectInline(ruby.getBoundingClientRect(), vertical);
-  if (rects.length === 1) return rectInline(rects[0], vertical);
-  var sample = getItemRect(sampleItem);
-  var mid = rectLinePos(sample, vertical) + rectLineThick(sample, vertical) / 2;
-  var i;
-  for (i = 0; i < rects.length; i++) {
-    var pos = rectLinePos(rects[i], vertical);
-    var thick = rectLineThick(rects[i], vertical);
-    if (mid >= pos && mid <= pos + thick) return rectInline(rects[i], vertical);
-  }
-  var best = rects[0];
-  var bestDist = Math.abs(rectLinePos(rects[0], vertical) + rectLineThick(rects[0], vertical) / 2 - mid);
-  for (i = 1; i < rects.length; i++) {
-    var d = Math.abs(rectLinePos(rects[i], vertical) + rectLineThick(rects[i], vertical) / 2 - mid);
-    if (d < bestDist) {
-      best = rects[i];
-      bestDist = d;
-    }
-  }
-  return rectInline(best, vertical);
+  return rectInline(rubyFragmentRect(ruby, sampleItem), hasVerticalInlineAxis(ruby));
 }
 
-function jukugoName() {
-  return resolveJukugoName(hangConfig);
-}
-
-function jukugoRunWidthPx(rubies, sampleItem) {
+function jukugoRunWidthPx(rubies, sampleItem, name) {
   if (!rubies || !rubies.length) return 0;
   if (rubies.length === 1 && rubyPairs(rubies[0]).length < 2) {
     return rubyFragmentWidthPx(rubies[0], sampleItem);
   }
-  return probeJukugoRunWidthPx(rubies);
+  return probeJukugoRunWidthPx(rubies, name);
 }
 
-function measureLineCharsPx(items, startIndex, endIndex, vertical, projection) {
+function measureLineCharsPx(block, items, startIndex, endIndex, vertical, projection) {
   var total = 0;
   var rubySeen = [];
-  var name = jukugoName();
+  var zoom = block.currentCSSZoom || 1;
+  var name = resolveJukugoName(paragraphFor(block)?.hang || hangConfig);
   var vert = !!vertical;
   var i = startIndex;
   while (i <= endIndex && i < items.length) {
@@ -189,11 +191,6 @@ function measureLineCharsPx(items, startIndex, endIndex, vertical, projection) {
       i += 1;
       continue;
     }
-    if (isLayoutWhitespace(item.ch)) {
-      i += 1;
-      continue;
-    }
-
     if (projection && projection.halfBoxes.has(i)) {
       total += projection.halfBoxes.get(i);
       i += 1;
@@ -210,11 +207,11 @@ function measureLineCharsPx(items, startIndex, endIndex, vertical, projection) {
         if (!jrun.length) jrun = [ruby];
         if (!jrun.some(function (r) { return rubySeen.indexOf(r) >= 0; })) {
           for (var ri = 0; ri < jrun.length; ri++) rubySeen.push(jrun[ri]);
-          total += jukugoRunWidthPx(jrun, item);
+          total += jukugoRunWidthPx(jrun, item, name) / zoom;
         }
       } else if (rubySeen.indexOf(ruby) < 0) {
         rubySeen.push(ruby);
-        total += rubyFragmentWidthPx(ruby, item);
+        total += rubyFragmentWidthPx(ruby, item) / zoom;
       }
       i += 1;
       continue;
@@ -227,28 +224,40 @@ function measureLineCharsPx(items, startIndex, endIndex, vertical, projection) {
         if (items[i].type !== 'char') break;
         if (charItemHalfSpanEl(items[i]) !== half) break;
         if (!isLayoutWhitespace(items[i].ch)) {
-          total += measureCharGlyphWidthPx(items[i], vert);
+          total += measureCharGlyphWidthPx(items[i], vert) / zoom;
         }
         i += 1;
       }
       continue;
     }
 
-    // 缝 / ruby / 半角盒之间的连续正文：一条 Range
+    // Include spaces at the start of a run, even just after a zero-width
+    // gap. Source indentation can collapse to one visible space mid-line.
+    // Keep non-collapsing spaces at the end too. A trailing soft newline
+    // can have a zero-width fragment on the *next* line.
     var first = item;
     var last = item;
+    var joined = false;
     i += 1;
     while (i <= endIndex && i < items.length) {
       var next = items[i];
-      if (projection && (projection.lineHeads.has(i) || projection.halfBoxes.has(i))) break;
+      if (projection?.halfBoxes.has(i)) break;
+      if (joined && next.node !== first.node) break;
+      if (projection?.lineHeads.has(i)) {
+        if (!projection.joinText || next.node !== first.node || next.combined || isLayoutWhitespace(next.ch)) break;
+        joined = true;
+      }
       if (next.type === 'gap' || next.type === 'br') break;
       if (next.type !== 'char') break;
       if (charItemRubyEl(next)) break;
       if (charItemHalfSpanEl(next)) break;
-      if (!isLayoutWhitespace(next.ch)) last = next;
+      if (!isLayoutWhitespace(next.ch) || next.ch === '\u3000' || next.ch === '\u00a0') last = next;
       i += 1;
     }
-    total += measureCharRunWidthPx(first, last, vert);
+    const advance = joined
+      ? naturalAdvance({ node: first.node, from: first.offset, to: last.offset + last.ch.length }, vert)
+      : measureCharRunWidthPx(first, last, vert);
+    total += advance / zoom;
   }
   return total;
 }
@@ -256,12 +265,12 @@ function measureLineCharsPx(items, startIndex, endIndex, vertical, projection) {
 export { charItemRubyEl };
 
 /** 候选行仍在原 DOM 中。跨原行的正文分段量，熟语按候选范围探测合成盒。 */
-export function measureProjectedLineWidthPx(layout, startIndex, endIndex, halfBoxes, removedGaps) {
+export function measureProjectedLineWidthPx(layout, startIndex, endIndex, halfBoxes, removedGaps, joinText = false) {
   var items = layout.items;
   var vertical = layout.flow.vertical;
-  var projection = { halfBoxes: halfBoxes, lineHeads: new Set(layout.heads) };
-  var charPx = measureLineCharsPx(items, startIndex, endIndex, vertical, projection);
-  var adjustment = measureHalfEmCharAdjustPx(items, startIndex, endIndex, layout.emPx, vertical, halfBoxes);
+  var projection = { halfBoxes, lineHeads: new Set(layout.heads), joinText };
+  var charPx = measureLineCharsPx(layout.block, items, startIndex, endIndex, vertical, projection);
+  var adjustment = measureHalfEmCharAdjustPx(items, startIndex, endIndex, layout.emPx, vertical, layout.block.currentCSSZoom || 1, halfBoxes);
   var gapPx = 0;
   for (var i = startIndex; i <= endIndex; i++) {
     var item = items[i];
@@ -274,9 +283,9 @@ export function measureLineVisualMetricsPx(block, items, startIndex, endIndex) {
   var row = lineCharsFromItems(items, startIndex, endIndex);
   var gaps = lineGapPmSumsPx(items, startIndex, endIndex);
   var emPx = getBlockEmPx(block);
-  var vertical = isVerticalWritingMode(block);
-  var charPx = measureLineCharsPx(items, startIndex, endIndex, vertical);
-  var halfEmAdjustPx = measureHalfEmCharAdjustPx(items, startIndex, endIndex, emPx, vertical);
+  var vertical = hasVerticalInlineAxis(block);
+  var charPx = measureLineCharsPx(block, items, startIndex, endIndex, vertical);
+  var halfEmAdjustPx = measureHalfEmCharAdjustPx(items, startIndex, endIndex, emPx, vertical, block.currentCSSZoom || 1);
   return {
     text: row.text,
     charCount: row.charCount,
@@ -302,8 +311,8 @@ export function buildBlockLayout(block, opts) {
   var maxPx = opts.maxPx > 0 ? opts.maxPx : getBlockContentWidthPx(block);
   if (emPx <= 0 || maxPx <= 0) return null;
   var items = flattenParagraph(block);
-  var vertical = opts.vertical != null ? !!opts.vertical : isVerticalWritingMode(block);
-  var heads = findLineFirstCharIndices(items, vertical, opts.frozenHeadCharCounts);
+  var vertical = opts.vertical != null ? !!opts.vertical : hasVerticalInlineAxis(block);
+  var heads = findLineFirstCharIndices(items, vertical, opts.frozenHeadCharCounts, writingModeOf(block));
   var lineStartsAfterBr = lineStartsAfterBrFromHeads(items, heads);
   return {
     block: block,
@@ -327,11 +336,57 @@ export function blockLineMaxEm(layout, lineIndex) {
   return lineMaxEm(layout.maxEm, layout.indentEm || 0, lineIndex, layout.hangPadEm || 0, lineEm);
 }
 
-function measureLineVisualMetricsForLine(layout, lineIndex) {
+// The plan retains authored empty lines. Only rows with a text head appear in
+// the visual measurement. Match the marker to its DOM row, not the plan index.
+function fixedLineMarkers(layout) {
+  const plan = paragraphFor(layout.block);
+  if (!plan?.lines) return null;
+  const markers = [];
+  let head = 0;
+  for (const { marker, start, end } of plan.lines) {
+    if (!marker) continue;
+    // A textless inline box may occupy an entire soft line. It has its own
+    // marker, but no visual text head to own it.
+    let hasText = false;
+    for (let i = start.nextVisibleStart; i < end.visibleEnd; i++) {
+      const unit = plan.source.units[i];
+      if (/[^\s\u00ad\u200b]/u.test(unit.piece.kind === 'text' ? unit.text : unit.piece.label)) {
+        hasText = true;
+        break;
+      }
+    }
+    if (!hasText) continue;
+    while (head < layout.heads.length) {
+      const first = layout.items[layout.heads[head]].node;
+      if (!marker.contains(first) && !(first.compareDocumentPosition(marker) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
+      head++;
+    }
+    if (head) markers[head - 1] = marker;
+  }
+  return markers;
+}
+
+function renderedEdge(layout, range, markers, mode) {
+  if (markers) {
+    const marker = markers[range.lineIndex];
+    return marker ? { rect: marker.getClientRects()[0], end: markerInlineEnd(marker, mode) } : null;
+  }
+  const edge = liveLineEdge(layout, range);
+  if (!edge) return null;
+  const { measure, hanging } = edge;
+  const rect = measure();
+  if (!rect.width && !rect.height) return null;
+  return { rect, end: (hanging ? inlineStart : inlineEnd)(rect, mode) };
+}
+
+function measureLineVisualMetricsForLine(layout, lineIndex, markers, mode, rail) {
   var range = lineItemBounds(layout.items, layout.heads, lineIndex);
   var m = measureLineVisualMetricsPx(layout.block, layout.items, range.startIndex, range.endIndex);
+  const edge = renderedEdge(layout, range, markers, mode);
   return {
     lineIndex: lineIndex,
+    endRect: edge?.rect ?? null,
+    renderedResidual: Number.isFinite(edge?.end) ? (rail - edge.end) / (layout.block.currentCSSZoom || 1) : null,
     text: m.text,
     charCount: m.charCount,
     charWidthPx: m.charWidthPx,
@@ -350,8 +405,11 @@ export function measureBlockVisualLines(block) {
     return { block: block, emPx: 0, maxPx: 0, maxEm: 0, lines: [] };
   }
   var lines = [];
+  const css = block.ownerDocument.defaultView.getComputedStyle(block);
+  const rail = blockInlineEnd(block, css);
+  const markers = fixedLineMarkers(layout);
   for (var L = 0; L < layout.heads.length; L++) {
-    lines.push(measureLineVisualMetricsForLine(layout, L));
+    lines.push(measureLineVisualMetricsForLine(layout, L, markers, css.writingMode, rail));
   }
   return {
     block: block,
@@ -375,13 +433,7 @@ export function measureRootVisualLines(root, selector) {
   return out;
 }
 
-/** @param {'push'|'pull'} tieBreak 单位权差低于 HANG_STRATEGY_TIE_EPS 时采用 */
-/** @returns {(pullAmountEm: number, pullGapCount: number, pushAmountEm: number, pushGapCount: number) => 'push'|'pull'|'none'} */
-export function defaultStrategyDecider(tieBreak) {
-  return function (pullAmountEm, pullGapCount, pushAmountEm, pushGapCount) {
-    return decideHangStrategy(pullAmountEm, pullGapCount, pushAmountEm, pushGapCount, tieBreak);
-  };
-}
+export { defaultStrategyDecider } from '../process/typeset-rules.js';
 
 /** @returns {{ em: string|null, usedPushFallback: boolean }}
  * em 是单位权份额；半倍空再 ×0.5。 */
@@ -404,35 +456,17 @@ export function hangMarginEmPerGap(layout, startIndex, endIndex, marginOpts) {
   if (marginOpts.maxEm == null && marginOpts.lineIndex != null) {
     maxEm = lineMaxEm(layout.maxEm, layout.indentEm || 0, marginOpts.lineIndex, layout.hangPadEm || 0, lineEm);
   }
-  var amounts = hangAmountsEm(lineEm, maxEm, pullBaseEm, pushBaseEm);
-  var pullAmountEm = amounts.pullAmountEm;
-  var pushAmountEm = amounts.pushAmountEm;
-  var decision =
-    typeof marginOpts.strategyDecider === 'function'
-      ? marginOpts.strategyDecider(pullAmountEm, pullGapCount, pushAmountEm, pushGapCount)
-      : decideHangStrategy(
-          pullAmountEm,
-          pullGapCount,
-          pushAmountEm,
-          pushGapCount,
-          'pull',
-          pullWeight,
-          pushWeight,
-        );
-  if (decision === 'none') return none;
+  const provisional = hangAmountsEm(lineEm, maxEm, pullBaseEm, pushBaseEm);
+  const amounts = marginOpts.measuredMaxEm == null ? provisional
+    : hangAmountsEm(lineEm, marginOpts.measuredMaxEm, pullBaseEm, pushBaseEm);
+  var decision = selectHang(marginOpts.strategyDecider, amounts, pullGapCount, pushGapCount, pullWeight, pushWeight);
   var usePush = decision === 'push';
-  var amountEm = usePush ? pushAmountEm : pullAmountEm;
-  var gapCount = usePush ? pushGapCount : pullGapCount;
-  var weight = usePush ? pushWeight : pullWeight;
-  if (decision === 'pull' && amountEm <= 0) {
-    return { em: '0em', usedPushFallback: false };
-  }
-  if (decision === 'pull' && amountEm < GAP_SHARE_MIN_EM) {
-    return { em: '0em', usedPushFallback: false };
-  }
-  if (!(amountEm > 0) || gapCount < 1 || !(weight > 0)) return none;
-  var share = usePush ? amountEm / weight - 0.001 : -amountEm / weight - 0.001;
-  if (!isFinite(share) || Math.abs(share) < GAP_SHARE_MIN_EM) return none;
+  // Keep the wrap allowance while moving the break. Filling to the exact
+  // edge too early can evict the last ruby even when it was already there.
+  const pull = !pullGapCount || provisional.pullAmountEm > pullLimitEm(pullWeight)
+    ? amounts.pullAmountEm : provisional.pullAmountEm;
+  var share = hangShareEm(decision, pull, provisional.pushAmountEm, pullGapCount, pushGapCount, pullWeight, pushWeight);
+  if (share == null) return none;
   return {
     em: share.toFixed(6).replace(/\.?0+$/, '') + 'em',
     usedPushFallback: usePush,

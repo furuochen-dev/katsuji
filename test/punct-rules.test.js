@@ -26,6 +26,15 @@ function eachChar(str, fn) {
 }
 
 describe('标点属性', function () {
+  it('默认括号与引号成对绑定，从配对清单检查两侧有没有漏字', function () {
+    for (const [open, close] of ['（）', '【】', '「」', '『』', '《》', '〈〉', '〔〕', '［］', '｛｝', '“”', '‘’', '()', '[]', '{}']) {
+      assert.equal(gapInsertSide(open), 'before', open);
+      assert.equal(isIllegalOnEdgeEnd(open), true, open);
+      assert.equal(gapInsertSide(close), 'after', close);
+      assert.equal(isCannotLineStart(close), true, close);
+    }
+  });
+
   it('前有空：行首合法，行尾非法，缝插在前面', function () {
     eachChar(DEFAULT_GAP_BEFORE, function (ch) {
       assert.equal(punctGapClass(ch), 'before', ch);

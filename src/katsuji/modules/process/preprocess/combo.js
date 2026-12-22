@@ -1,7 +1,8 @@
 /** 组合符号：一对包一个半角盒；可调置中进居中半角并去双侧缝 */
-import { defaultRoot, getDocument } from '../../env.js';
+import { defaultRoot } from '../../env.js';
 import { flattenParagraph, findLineFirstCharIndices, lineItemBounds } from '../../measure/paragraph-items.js';
 import {
+  isolateText,
   wrapCharAsHalfPunct,
   wrapCharAsLineStartOpen,
   wrapCharAsCenterHang,
@@ -9,56 +10,35 @@ import {
   charItemHalfPunctSpan,
 } from '../../core/punct-wrap.js';
 import { isInsideRuby } from '../../core/dom-util.js';
-import { isVerticalWritingMode } from '../../core/flow.js';
+import { hasVerticalInlineAxis } from '../../core/flow.js';
 import { applyPunctForElement, restorePunctFromConfig } from '../../core/punct-config.js';
-import { isSpaceOnEdgeStart, isCenterStop, isCenterFixed, isHalfPunct, twoEmKeepRuns } from '../../text/punctuation-rules.js';
+import { isSpaceOnEdgeStart, isCenterStop, isCenterFixed, twoEmKeepRuns } from '../../text/punctuation-rules.js';
 import {
   comboPairKind,
-  comboCenterWrapsInwardPartner,
-  gapInsertSide,
+  comboAction,
   isLayoutWhitespace,
 } from '../typeset-rules.js';
 
-function wrapNoneRunSameNode(node, startOff, endOff) {
-  var par = node.parentElement;
-  if (par && par.getAttribute('data-ts-none-run') === '1') return;
-  var tv = node.nodeValue;
-  var doc = node.ownerDocument || getDocument(node);
-  if (!doc || !tv || startOff > endOff) return;
-  var span = doc.createElement('span');
-  span.setAttribute('data-ts-none-run', '1');
-  span.style.whiteSpace = 'nowrap';
-  span.textContent = tv.slice(startOff, endOff + 1);
-  var frag = doc.createDocumentFragment();
-  if (startOff > 0) frag.appendChild(doc.createTextNode(tv.slice(0, startOff)));
-  frag.appendChild(span);
-  if (endOff + 1 < tv.length) frag.appendChild(doc.createTextNode(tv.slice(endOff + 1)));
-  node.parentNode.replaceChild(frag, node);
-}
-
-/** `两字一体` 成对绑在一起，中间不折行。相邻无空不一律绑 */
-export function glueTwoEmKeepPairs(block) {
+/** 只把「两字一体」成对绑在一起。按原节点从后往前拆，前面的偏移不变。 */
+export function glueTwoEmKeepPairs(block, editor) {
   applyPunctForElement(block);
-  var changed = false;
-  var guard = 0;
-  while (guard++ < 32) {
-    var items = flattenParagraph(block);
-    var found = null;
-    for (var i = 0; i < items.length; i++) {
-      if (items[i].type !== 'char') continue;
-      var node = items[i].node;
-      if (!node || !node.nodeValue || !node.parentNode) continue;
-      var par = node.parentElement;
-      if (par && par.getAttribute('data-ts-none-run') === '1') continue;
-      if (isInsideRuby(par)) continue;
-      var runs = twoEmKeepRuns(node.nodeValue);
-      if (!runs.length) continue;
-      found = { node: node, startOff: runs[0].start, endOff: runs[0].end };
-      break;
+  let changed = false;
+  let previous;
+  for (const { type, node } of flattenParagraph(block)) {
+    if (type !== 'char' || node === previous) continue;
+    previous = node;
+    const parent = node.parentElement;
+    if (parent?.hasAttribute('data-ts-none-run') || isInsideRuby(parent)) continue;
+    const runs = twoEmKeepRuns(node.data);
+    for (const { start, end } of runs.reverse()) {
+      const span = node.ownerDocument.createElement('span');
+      span.setAttribute('data-ts-none-run', '1');
+      span.style.whiteSpace = 'nowrap';
+      const text = isolateText(node, start, end + 1, editor);
+      text.before(span);
+      span.appendChild(text);
+      changed = true;
     }
-    if (!found) return changed;
-    wrapNoneRunSameNode(found.node, found.startOff, found.endOff);
-    changed = true;
   }
   return changed;
 }
@@ -91,58 +71,14 @@ function removeGapEl(el) {
   if (el && el.parentNode) el.parentNode.removeChild(el);
 }
 
-/** 一对只包一个：有可调置中则包它；否则后有空/前有空路径。 */
-function pickComboTarget(left, right) {
-  var kind = comboPairKind(left.ch, right.ch);
-  if (!kind) return null;
-  if (kind === 'center') {
-    if (isCenterAlignChar(left.ch)) return left;
-    if (isCenterAlignChar(right.ch)) return right;
-    return null;
-  }
-  if (!charItemIsHalfPunctWrapped(left) && (isHalfPunct(left.ch) || isSpaceOnEdgeStart(left.ch))) {
-    return left;
-  }
-  if (
-    isLineStartOpenWrapped(left) &&
-    !charItemIsHalfPunctWrapped(right) &&
-    isSpaceOnEdgeStart(right.ch)
-  ) {
-    return right;
-  }
-  return null;
-}
-
-/** 只删被包的字朝向另一字的那条自己的缝（非置中）。 */
-function facingOwnedGap(items, leftIdx, rightIdx, target, left) {
-  var side = gapInsertSide(target.ch);
-  var g;
-  if (target === left) {
-    if (side !== 'after' && side !== 'both') return null;
-    for (g = leftIdx + 1; g < rightIdx; g++) {
-      if (items[g].type !== 'gap') continue;
-      if (isOpenGapEl(items[g].el)) continue;
-      return items[g].el;
-    }
-    return null;
-  }
-  if (side !== 'before' && side !== 'both') return null;
-  var found = null;
-  for (g = leftIdx + 1; g < rightIdx; g++) {
-    if (items[g].type !== 'gap') continue;
-    if (isOpenGapEl(items[g].el)) found = items[g].el;
-  }
-  return found;
-}
-
-function comboGaps(items, leftIdx, rightIdx, target, left) {
-  if (isCenterAlignChar(target.ch)) {
+function comboGaps(items, leftIdx, rightIdx, action) {
+  if (action.drop === 'both') {
     var drop = [];
     var g;
     for (g = leftIdx + 1; g < rightIdx; g++) {
       if (items[g].type === 'gap') drop.push(items[g].el);
     }
-    var tIdx = target === left ? leftIdx : rightIdx;
+    var tIdx = action.owner ? rightIdx : leftIdx;
     for (g = tIdx - 1; g >= 0; g--) {
       if (items[g].type === 'char') break;
       if (items[g].type === 'gap') {
@@ -159,8 +95,12 @@ function comboGaps(items, leftIdx, rightIdx, target, left) {
     }
     return Array.from(new Set(drop));
   }
-  var gap = facingOwnedGap(items, leftIdx, rightIdx, target, left);
-  return gap ? [gap] : [];
+  if (!action.drop) return [];
+  const before = action.drop === 'before';
+  for (let i = before ? rightIdx - 1 : leftIdx + 1; i > leftIdx && i < rightIdx; i += before ? -1 : 1) {
+    if (items[i].type === 'gap' && isOpenGapEl(items[i].el) === before) return [items[i].el];
+  }
+  return [];
 }
 
 /**
@@ -171,18 +111,15 @@ export function planComboPair(items, leftIdx, rightIdx) {
   var left = items[leftIdx];
   var right = items[rightIdx];
   if (!left || left.type !== 'char' || !right || right.type !== 'char') return null;
-  var kind = comboPairKind(left.ch, right.ch);
-  if (!kind) return null;
-
-  var owner = kind === 'center' ? (isCenterAlignChar(left.ch) ? left : right) : null;
-  var target = owner;
-  if (!owner) target = pickComboTarget(left, right);
-  else if (comboCenterWrapsInwardPartner(left.ch, right.ch)) target = owner === left ? right : left;
-  if (!target || !target.node || !target.node.parentNode || charItemIsHalfPunctWrapped(target)) return null;
+  var action = comboAction(left.ch, right.ch, charItemIsHalfPunctWrapped(left),
+    charItemIsHalfPunctWrapped(right), isLineStartOpenWrapped(left));
+  if (!action) return null;
+  var target = action.target ? right : left;
+  if (!target.node || !target.node.parentNode) return null;
   if (isInsideRuby(target.node.parentElement)) return null;
   return {
     targetIndex: target === left ? leftIdx : rightIdx,
-    gaps: comboGaps(items, leftIdx, rightIdx, owner || target, left),
+    gaps: comboGaps(items, leftIdx, rightIdx, action),
   };
 }
 
@@ -247,7 +184,7 @@ export function applyComboSymbolsBlock(block, limit) {
   var guard = 0;
   while (guard++ < 64) {
     var items = flattenParagraph(block);
-    var heads = findLineFirstCharIndices(items, isVerticalWritingMode(block));
+    var heads = findLineFirstCharIndices(items, hasVerticalInlineAxis(block));
     if (!heads.length) {
       for (var j = 0; j < items.length; j++) {
         if (items[j].type === 'char') {

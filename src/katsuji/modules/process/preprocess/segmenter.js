@@ -1,26 +1,51 @@
 /** 按禁则在标点外侧插入 ts-gap，把段落切成 char / gap 可遍历结构 */
 import { getDocument, defaultRoot } from '../../env.js';
-import { shouldSkipSegmenterParent, isInsideRuby } from '../../core/dom-util.js';
+import { shouldSkipSegmenterParent } from '../../core/dom-util.js';
 import { flattenParagraph } from '../../measure/paragraph-items.js';
+import { independentInline } from '../paragraph/source.js';
 import { gapInsertSide } from '../typeset-rules.js';
-import { GAP_PAD, clearGapEdge } from '../../core/flow.js';
+import { GAP_PAD, GAP_MAR, clearGapEdge } from '../../core/flow.js';
+import { clearProgress, resetParagraph, typesetBlocks } from '../../core/paragraph-state.js';
 import { applyPunctForElement, restorePunctFromConfig } from '../../core/punct-config.js';
 
-function collectTextNodes(root) {
+function segmentable(root, blocks) {
+  const view = getDocument(root)?.defaultView;
+  const cache = new Map();
+  function insideBox(el) {
+    if (!el || !view || el === root || blocks.has(el) || !el.parentElement) return false;
+    if (!cache.has(el)) {
+      cache.set(el, insideBox(el.parentElement) ||
+        independentInline(el, view.getComputedStyle(el), view.getComputedStyle(el.parentElement).writingMode));
+    }
+    return cache.get(el);
+  }
+  return el => !shouldSkipSegmenterParent(el) && !insideBox(el);
+}
+
+function collectTextNodes(root, blocks) {
   var list = [];
   var documentRef = getDocument(root);
   if (!documentRef || !root) return list;
+  const accepts = segmentable(root, blocks);
   var walker = documentRef.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
   var node;
   while ((node = walker.nextNode())) {
-    if (shouldSkipSegmenterParent(node.parentElement)) continue;
+    if (!accepts(node.parentElement)) continue;
     list.push(node);
   }
   return list;
 }
 
-function markHalfGap(span, side) {
-  if (side === 'both') span.setAttribute('data-ts-half-gap', '1');
+const insertedGaps = new WeakSet();
+
+function createGap(documentRef, before, half) {
+  const gap = documentRef.createElement('span');
+  insertedGaps.add(gap);
+  gap.setAttribute('class', 'ts-gap');
+  if (before) gap.setAttribute('data-ts-open-gap', '1');
+  gap.setAttribute('style', GAP_PAD + ': 0');
+  if (half) gap.setAttribute('data-ts-half-gap', '1');
+  return gap;
 }
 
 function splitTextWithMarkers(text, documentRef) {
@@ -33,21 +58,12 @@ function splitTextWithMarkers(text, documentRef) {
         frag.appendChild(documentRef.createTextNode(buf));
         buf = '';
       }
-      var spanBefore = documentRef.createElement('span');
-      spanBefore.setAttribute('class', 'ts-gap');
-      spanBefore.setAttribute('data-ts-open-gap', '1');
-      spanBefore.setAttribute('style', GAP_PAD + ': 0');
-      markHalfGap(spanBefore, side);
-      frag.appendChild(spanBefore);
+      frag.appendChild(createGap(documentRef, true, side === 'both'));
     }
     buf += ch;
     if (side === 'after' || side === 'both') {
       frag.appendChild(documentRef.createTextNode(buf));
-      var span = documentRef.createElement('span');
-      span.setAttribute('class', 'ts-gap');
-      span.setAttribute('style', GAP_PAD + ': 0');
-      markHalfGap(span, side);
-      frag.appendChild(span);
+      frag.appendChild(createGap(documentRef, false, side === 'both'));
       buf = '';
     }
   }
@@ -71,11 +87,19 @@ function processTextNode(textNode) {
 export function apply(root) {
   root = defaultRoot(root);
   if (!root) return;
-  var nodes = collectTextNodes(root);
-  for (var i = 0; i < nodes.length; i++) {
-    processTextNode(nodes[i]);
+  clearProgress(root);
+  try {
+    const blocks = new Set(typesetBlocks(root));
+    for (const block of blocks) resetParagraph(block);
+    // Punctuation settings or author text may have changed since apply().
+    // Rebuild only the markers created by this engine.
+    for (const gap of root.querySelectorAll('span.ts-gap')) {
+      if (insertedGaps.has(gap)) gap.remove();
+    }
+    for (const node of collectTextNodes(root, blocks)) processTextNode(node);
+  } finally {
+    restorePunctFromConfig();
   }
-  restorePunctFromConfig();
 }
 
 export function resetGapStyles(block) {
@@ -91,89 +115,34 @@ export function resetGapStyles(block) {
 /** 清掉 hang / surplus 写在 gap 上的样式，保留 ts-gap 本身 */
 export function resetAllGapStyles(block) {
   resetGapStyles(block);
+  for (const gap of block.querySelectorAll('span.ts-gap')) {
+    gap.style.removeProperty(GAP_MAR);
+    if (gap.style.length === 1) gap.setAttribute('style', GAP_PAD + ': 0');
+  }
 }
 
-function nextNonWs(items, start) {
-  for (var j = start; j < items.length; j++) {
-    if (items[j].type === 'gap') return items[j];
-    if (items[j].type === 'char') return items[j];
-  }
-  return null;
-}
-
-function prevNonWs(items, start) {
-  for (var k = start; k >= 0; k--) {
-    if (items[k].type === 'gap') return items[k];
-    if (items[k].type === 'char') return items[k];
-  }
-  return null;
-}
-
-function insertGapBesideChar(item, side, doc) {
-  var node = item.node;
-  var offset = item.offset;
-  var ch = item.ch;
-  if (!node || !node.parentNode) return;
-  var parent = node.parentNode;
-  var span = doc.createElement('span');
-  span.setAttribute('class', 'ts-gap');
-  span.setAttribute('style', GAP_PAD + ': 0');
-  if (side === 'before') span.setAttribute('data-ts-open-gap', '1');
-  if (gapInsertSide(ch) === 'both') span.setAttribute('data-ts-half-gap', '1');
-  var tv = node.nodeValue || '';
-  if (node.nodeType === Node.TEXT_NODE && tv.length === ch.length && offset === 0) {
-    if (side === 'after') parent.insertBefore(span, node.nextSibling);
-    else parent.insertBefore(span, node);
-    return;
-  }
-  if (node.nodeType !== Node.TEXT_NODE || offset < 0 || offset >= tv.length) {
-    if (side === 'after') parent.insertBefore(span, node.nextSibling);
-    else parent.insertBefore(span, node);
-    return;
-  }
-  var before = tv.slice(0, offset);
-  var after = tv.slice(offset + ch.length);
-  var frag = doc.createDocumentFragment();
-  if (side === 'before') {
-    if (before) frag.appendChild(doc.createTextNode(before));
-    frag.appendChild(span);
-    frag.appendChild(doc.createTextNode(ch + after));
-  } else {
-    if (before) frag.appendChild(doc.createTextNode(before));
-    frag.appendChild(doc.createTextNode(ch));
-    frag.appendChild(span);
-    if (after) frag.appendChild(doc.createTextNode(after));
-  }
-  parent.replaceChild(frag, node);
-}
-
-function findFirstMissingGap(items) {
-  for (var i = 0; i < items.length; i++) {
-    if (items[i].type !== 'char') continue;
-    if (isInsideRuby(items[i].node && items[i].node.parentElement)) continue;
-    var ch = items[i].ch;
-    var side = gapInsertSide(ch);
-    if (side === 'after' || side === 'both') {
-      var next = nextNonWs(items, i + 1);
-      if (next && next.type === 'char') return { item: items[i], side: 'after' };
-    }
-    if (side === 'before' || side === 'both') {
-      var prev = prevNonWs(items, i - 1);
-      if (prev && prev.type === 'char') return { item: items[i], side: 'before' };
-    }
-  }
-  return null;
+// Work from the end so splitting a text node preserves all earlier offsets.
+// A leading gap belongs to the following punctuation, a trailing one to the
+// preceding punctuation. Both can occupy the same boundary, even across tags.
+function restoreGap(node, offset, before, half) {
+  const next = offset === 0 ? node : offset === node.length ? node.nextSibling : node.splitText(offset);
+  const sibling = before ? next?.previousSibling : next;
+  if (sibling && insertedGaps.has(sibling) && sibling.hasAttribute('data-ts-open-gap') === before) return;
+  node.parentNode.insertBefore(createGap(node.ownerDocument, before, half), next);
 }
 
 /** 连写删掉的缝，拆半角盒之后补回去，下一轮才能再切 */
 export function restoreMissingGaps(block) {
-  var documentRef = getDocument(block);
-  if (!documentRef || !block) return;
+  if (!block) return;
   applyPunctForElement(block);
-  var guard = 0;
-  while (guard++ < 200) {
-    var job = findFirstMissingGap(flattenParagraph(block));
-    if (!job) return;
-    insertGapBesideChar(job.item, job.side, documentRef);
+  const accepts = segmentable(block, new Set());
+  const items = flattenParagraph(block);
+  for (let i = items.length - 1; i >= 0; i--) {
+    const { type, node, ch, offset } = items[i];
+    if (type !== 'char') continue;
+    const side = gapInsertSide(ch);
+    if (!side || !accepts(node.parentElement)) continue;
+    if (side !== 'before') restoreGap(node, offset + ch.length, false, side === 'both');
+    if (side !== 'after') restoreGap(node, offset, true, side === 'both');
   }
 }

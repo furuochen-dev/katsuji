@@ -12,6 +12,12 @@ import {
   nextLineStartsForbidden,
 } from './typeset-rules.js';
 
+// Pairs, brackets and forbidden starts are the same constraints for a live
+// browser line and for a proposed slice. Hard breaks are handled by the caller.
+export function joinsGroup(left, right, pair = isTwoEmKeepPair(left, right)) {
+  return isSpaceOnEdgeStart(left) || isCannotLineStart(right) || pair;
+}
+
 function adjacentChar(items, index, step) {
   for (var i = index + step; i >= 0 && i < items.length; i += step) {
     var item = items[i];
@@ -30,7 +36,8 @@ function sameGroup(items, leftIndex, rightIndex, lineHeads, jukugoName) {
     // 普通 ruby 可以有多个行片段。标记为熟语的一颗手写 ruby 随整组移动。
     return rubyHasJukugoAttr(ruby, jukugoName) || !lineHeads.has(rightIndex);
   }
-  return isSpaceOnEdgeStart(left.ch) || isCannotLineStart(right.ch) || isTwoEmKeepPair(left.ch, right.ch);
+  if (right.joinPrevious != null) return right.joinPrevious;
+  return joinsGroup(left.ch, right.ch);
 }
 
 export function planLineEndCandidates(layout, thisIndices, nextIndices, hangOpts) {

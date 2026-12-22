@@ -21,6 +21,13 @@ export function isLayoutWhitespace(ch) {
   return ch === '\n' || ch === '\r' || ch === ' ' || ch === '\t' || ch === '\u00a0' || ch === '\u3000';
 }
 
+// In an upright column only the outside bearing of a bracket is available.
+export function bracketOuterSide(ch) {
+  if (!/^[\p{Ps}\p{Pe}]$/u.test(ch)) return null;
+  if (punctGapClass(ch) === 'before') return 'start';
+  return isHalfPunct(ch) ? 'end' : null;
+}
+
 export function significantChars(str) {
   var out = [];
   var s = str == null ? '' : String(str);
@@ -197,6 +204,43 @@ export function comboCenterWrapsInwardPartner(leftCh, rightCh) {
   return false;
 }
 
+// A combo can take advance from one glyph and lock the other glyph's
+// spacing. Keep both positions: treating them as the same breaks centered stops.
+export function comboAction(left, right, leftWrapped, rightWrapped, leftOpen) {
+  const kind = comboPairKind(left, right);
+  if (!kind) return null;
+  let target;
+  let owner;
+  if (kind === 'center') {
+    owner = isAdjustableCenter(left) ? 0 : 1;
+    target = comboCenterWrapsInwardPartner(left, right) ? 1 - owner : owner;
+  } else {
+    if (!leftWrapped && (isHalfPunct(left) || isSpaceOnEdgeStart(left))) target = 0;
+    else if (leftOpen && isSpaceOnEdgeStart(right)) target = 1;
+    else return null;
+    owner = target;
+  }
+  if (target ? rightWrapped : leftWrapped) return null;
+  if (kind === 'center') return { target, owner, drop: 'both', lockBetween: true };
+  const after = gapInsertSide(left) === 'after';
+  const before = insertsBeforeGap(right);
+  // In ）（ the right-hand opening gap survives the left-hand closing box.
+  const drop = owner ? (before ? 'before' : null) : (after ? 'after' : null);
+  return { target, owner, drop, lockBetween: owner ? !after : !before };
+}
+
+export function startAction(ch, lineIndex, indentEm, hanging) {
+  if (isCenterStop(ch)) return { half: false, hang: false };
+  if (!isSpaceOnEdgeStart(ch)) return null;
+  return { half: true, hang: shouldProtrudeLineStartOpen(lineIndex, indentEm, hanging) };
+}
+
+export function endAction(ch, hangRight) {
+  const reduction = wrapHalfEm(ch, hangRight);
+  if (!reduction) return null;
+  return { hang: reduction === 1, lockBefore: shouldLockLineEndBeforeGap(ch, hangRight) };
+}
+
 /** 4.1 两条缝只删第一条；4.2 删中间那一条。 */
 export function comboGapsToLockCount(gapCountBetween, kind) {
   if (!kind || !(gapCountBetween > 0)) return 0;
@@ -300,9 +344,7 @@ export function nextLineStartsForbidden(nextLineChars) {
 }
 
 export function shouldWrapMovedLastHalf(movedChars, hangRight) {
-  if (!movedChars || !movedChars.length) return false;
-  var ch = movedChars[movedChars.length - 1];
-  return isHangable(ch, hangRight || 'none') || isHalfPunct(ch) || isCenterStop(ch);
+  return !!movedChars?.length && wrapHalfEm(movedChars[movedChars.length - 1], hangRight) > 0;
 }
 
 /** 行尾已包盒：后缝锁死 */
@@ -317,8 +359,11 @@ export function shouldLockLineEndBeforeGap(ch, hangRight) {
 
 /** 压入量 = 基数 + 合 − 行宽；推出量 = 基数 + 行宽 − 合 */
 export function hangAmountsEm(lineEm, maxEm, pullBaseEm, pushBaseEm) {
+  // The current line already fits. Its provisional wrap allowance cannot
+  // create a need to shrink when adding the next group costs no width.
+  const pull = pullBaseEm + lineEm - maxEm;
   return {
-    pullAmountEm: pullBaseEm + lineEm - maxEm,
+    pullAmountEm: pullBaseEm <= HANG_STRATEGY_TIE_EPS ? Math.min(0, pull) : pull,
     pushAmountEm: pushBaseEm + maxEm - lineEm,
   };
 }
@@ -358,8 +403,12 @@ export function lineStepPlan(lineIndex, lineCount, flags) {
 }
 
 /** 置中点号两侧半倍空权 0.5，其余可调缝权 1。 */
+export function punctuationGapWeight(half) {
+  return half ? 0.5 : 1;
+}
+
 export function gapShareWeight(el) {
-  return el && el.getAttribute && el.getAttribute('data-ts-half-gap') === '1' ? 0.5 : 1;
+  return punctuationGapWeight(el && el.getAttribute && el.getAttribute('data-ts-half-gap') === '1');
 }
 
 export function gapsShareWeightSum(gaps) {
@@ -367,6 +416,10 @@ export function gapsShareWeightSum(gaps) {
   if (!gaps) return 0;
   for (var i = 0; i < gaps.length; i++) w += gapShareWeight(gaps[i]);
   return w;
+}
+
+export function pullLimitEm(weight) {
+  return (PULL_MAX_EM + PULL_MAX_SLACK_EM) * Math.min(1, weight);
 }
 
 /** @param {'push'|'pull'} [tieBreak] */
@@ -384,9 +437,8 @@ export function decideHangStrategy(
   var pullW = pullWeight != null ? pullWeight : pullGapCount;
   var pushW = pushWeight != null ? pushWeight : pushGapCount;
   var canPush = pushGapCount >= 1 && pushAmountEm > 0 && pushW > 0;
-  var canPull =
-    pullAmountEm <= PULL_MAX_EM + PULL_MAX_SLACK_EM &&
-    (pullAmountEm <= 0 || (pullGapCount >= 1 && pullW > 0));
+  var canPull = pullAmountEm <= 0 ||
+    (pullGapCount >= 1 && pullW > 0 && pullAmountEm <= pullLimitEm(pullW));
   if (!canPush && !canPull) return 'none';
   if (!canPush) return 'pull';
   if (!canPull) return 'push';
@@ -398,6 +450,35 @@ export function decideHangStrategy(
   if (pushPerGap < pullPerGap) return 'push';
   if (pushPerGap > pullPerGap) return 'pull';
   return 'none';
+}
+
+// Keep the public four-argument signature, including for authors who
+// call a built-in selector themselves from inside a callback.
+const builtInTieBreaks = new WeakMap();
+
+export function isBuiltInDecider(decider) {
+  return builtInTieBreaks.has(decider);
+}
+
+/** @param {'push'|'pull'} tieBreak 单位权差低于 HANG_STRATEGY_TIE_EPS 时采用 */
+/** @returns {(pullAmountEm: number, pullGapCount: number, pushAmountEm: number, pushGapCount: number) => 'push'|'pull'|'none'} */
+export function defaultStrategyDecider(tieBreak) {
+  const decide = function (pullAmountEm, pullGapCount, pushAmountEm, pushGapCount) {
+    return decideHangStrategy(pullAmountEm, pullGapCount, pushAmountEm, pushGapCount, tieBreak);
+  };
+  builtInTieBreaks.set(decide, tieBreak === 'push' ? 'push' : 'pull');
+  return decide;
+}
+
+// Both live projections and measured slices expose the historical four
+// arguments. Only the built-in rule also considers fractional gap weights.
+export function selectHang(decider, amounts, pullGapCount, pushGapCount, pullWeight, pushWeight) {
+  const { pullAmountEm, pushAmountEm } = amounts;
+  const tieBreak = builtInTieBreaks.get(decider);
+  if (!tieBreak && typeof decider === 'function') {
+    return decider(pullAmountEm, pullGapCount, pushAmountEm, pushGapCount);
+  }
+  return decideHangStrategy(pullAmountEm, pullGapCount, pushAmountEm, pushGapCount, tieBreak, pullWeight, pushWeight);
 }
 
 /** 返回单位权份额；半倍空实际再 ×0.5。 */

@@ -1,23 +1,17 @@
 /** 半角标点 span：包/拆 ts-half-punct、ts-line-end-half */
 import { getDocument } from '../env.js';
+import { editorForText } from './paragraph-state.js';
 import { isInsideRuby } from './dom-util.js';
-import { isHalfPunct, isCenterStop } from '../text/punctuation-rules.js';
+import { CLOSING_BRACKETS, isHalfPunct, isCenterStop } from '../text/punctuation-rules.js';
 import { isHangable } from '../process/typeset-rules.js';
 import { applyHalfBoxStyle, setHangEnd, setHangStart, setInlineShift } from './flow.js';
 
-function unwrapHalfSpansInBlock(block, selector) {
-  var halfs = block.querySelectorAll(selector);
-  for (var i = 0; i < halfs.length; i++) {
-    var span = halfs[i];
-    var parent = span.parentNode;
-    if (!parent) continue;
-    var text = span.textContent || '';
-    if (!text) {
-      parent.removeChild(span);
-      continue;
-    }
-    parent.replaceChild(span.ownerDocument.createTextNode(text), span);
-  }
+// Live offsets refer to the current text node. Undo only our own splits,
+// in reverse order, without normalizing adjacent author-created nodes.
+export function isolateText(node, from, to, editor = editorForText(node)) {
+  const split = offset => editor ? editor.splitText(node, offset) : node.splitText(offset);
+  if (to < node.length) split(to);
+  return from ? split(from) : node;
 }
 
 function unwrapNamedWraps(block, selector) {
@@ -32,19 +26,25 @@ function unwrapNamedWraps(block, selector) {
 }
 
 export function unwrapHalfPunctInBlock(block) {
-  unwrapHalfSpansInBlock(block, 'span.ts-half-punct, span.ts-line-end-half');
+  for (const span of block.querySelectorAll('span.ts-half-punct, span.ts-line-end-half')) unwrapHalfSpan(span);
   unwrapNamedWraps(block, 'span[data-ts-line-start-nowrap]');
+}
+
+function glyphContainer(span) {
+  return span.querySelector('[data-ts-center-hang-glyph],[data-ts-line-start-open-glyph]') || span;
 }
 
 export function unwrapHalfSpan(span) {
   if (!span || !span.parentNode) return;
-  var parent = span.parentNode;
-  var text = span.textContent || '';
-  if (!text) {
-    parent.removeChild(span);
-    return;
-  }
-  parent.replaceChild(span.ownerDocument.createTextNode(text), span);
+  const glyph = glyphContainer(span);
+  const text = glyph.firstChild;
+  span.replaceWith(...glyph.childNodes);
+  return text;
+}
+
+export function wrapHalfSpan(span, text) {
+  text.replaceWith(span);
+  glyphContainer(span).appendChild(text);
 }
 
 export function unwrapNoneRuns(block) {
@@ -74,7 +74,7 @@ function nowrapHasFollowingChar(wrap) {
   return false;
 }
 
-function appendFollowingCharToNowrap(wrap, doc) {
+function appendFollowingCharToNowrap(wrap) {
   var n = wrap.nextSibling;
   while (n && n.classList && n.classList.contains('ts-gap')) n = n.nextSibling;
   if (!n) return false;
@@ -88,8 +88,7 @@ function appendFollowingCharToNowrap(wrap, doc) {
 
   while (wrap.nextSibling !== n) wrap.appendChild(wrap.nextSibling);
   if (singleText && text.length > ch.length) {
-    wrap.appendChild(doc.createTextNode(ch));
-    n.nodeValue = text.slice(ch.length);
+    wrap.appendChild(isolateText(n, 0, ch.length));
   } else {
     wrap.appendChild(n);
   }
@@ -104,14 +103,14 @@ export function glueLineStartOpenToNext(charEl) {
   var wrap = charEl.parentElement;
   if (wrap && wrap.getAttribute('data-ts-line-start-nowrap') === '1') {
     applyLineStartNowrapStyle(wrap);
-    return nowrapHasFollowingChar(wrap) || appendFollowingCharToNowrap(wrap, doc) ? wrap : null;
+    return nowrapHasFollowingChar(wrap) || appendFollowingCharToNowrap(wrap) ? wrap : null;
   }
   wrap = doc.createElement('span');
   wrap.setAttribute('data-ts-line-start-nowrap', '1');
   applyLineStartNowrapStyle(wrap);
   charEl.parentNode.insertBefore(wrap, charEl);
   wrap.appendChild(charEl);
-  if (appendFollowingCharToNowrap(wrap, doc)) return wrap;
+  if (appendFollowingCharToNowrap(wrap)) return wrap;
   wrap.parentNode.replaceChild(charEl, wrap);
   return null;
 }
@@ -130,21 +129,9 @@ function wrapCharInHalfSpan(item, className, dataAttr) {
   var span = doc.createElement('span');
   span.setAttribute('class', className);
   span.setAttribute(dataAttr, '1');
-  span.textContent = ch;
-
-  var tv = node.nodeValue;
-  if (tv.length === ch.length && offset === 0) {
-    node.parentNode.replaceChild(span, node);
-    return span;
-  }
-  if (offset < 0 || offset >= tv.length) return false;
-  var before = tv.slice(0, offset);
-  var after = tv.slice(offset + ch.length);
-  var frag = doc.createDocumentFragment();
-  if (before) frag.appendChild(doc.createTextNode(before));
-  frag.appendChild(span);
-  if (after) frag.appendChild(doc.createTextNode(after));
-  node.parentNode.replaceChild(frag, node);
+  if (offset < 0 || node.data.slice(offset, offset + ch.length) !== ch) return false;
+  const text = isolateText(node, offset, offset + ch.length);
+  wrapHalfSpan(span, text);
   return span;
 }
 
@@ -184,7 +171,7 @@ export function wrapTrailingAfterPunctOnLine(items, startIndex, endExcl) {
     if (isLayoutWhitespace(ch)) continue;
     if (!isHalfPunct(ch)) break;
     if (last < 0) last = i;
-    if ('」』）】｝〉》)]}'.indexOf(ch) !== -1) closer = i;
+    if (CLOSING_BRACKETS.includes(ch)) closer = i;
   }
   var target = closer >= 0 ? closer : last;
   if (target < 0 || charItemIsHalfPunctWrapped(items[target])) return null;
@@ -200,8 +187,7 @@ export function wrapCharAsCenterHang(item) {
   var inner = span.ownerDocument.createElement('span');
   inner.setAttribute('data-ts-center-hang-glyph', '1');
   setInlineShift(inner, -0.25);
-  inner.textContent = span.textContent;
-  span.textContent = '';
+  inner.appendChild(span.firstChild);
   span.appendChild(inner);
   return span;
 }
@@ -224,8 +210,7 @@ export function wrapCharAsLineStartOpen(item) {
   var inner = span.ownerDocument.createElement('span');
   inner.setAttribute('data-ts-line-start-open-glyph', '1');
   setInlineShift(inner, -0.5);
-  inner.textContent = span.textContent;
-  span.textContent = '';
+  inner.appendChild(span.firstChild);
   span.appendChild(inner);
   return span;
 }

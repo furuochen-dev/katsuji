@@ -47,3 +47,161 @@ ruby[data-ts-jukugo-merged] > rt {
   line-break: auto;
   overflow-wrap: normal;
 }
+
+/* 只保护引擎生成的盒。分层的 !important 能挡住页面对空 span 和伪元素的通用重置。 */
+@layer katsuji {
+  /* 只重置临时插入的标签。文字属性从作者的父元素继承，避免页面
+     设置的 span 缩放、字距、边框等在每层新标签上再次生效。 */
+  :where(span.ts-gap, span.ts-half-punct, span.ts-line-end-half,
+      [data-ts-none-run], [data-ts-line-start-nowrap], [data-ts-center-hang-glyph],
+      [data-ts-line-start-open-glyph], [data-ts-jukugo-base], [data-ts-plan-gap],
+      [data-ts-plan-ruby], [data-ts-plan-punct], [data-ts-plan-glyph], [data-ts-plan-edge-hang]) {
+    all: unset !important;
+  }
+
+  :where(span.ts-gap, span.ts-half-punct, span.ts-line-end-half,
+      [data-ts-none-run], [data-ts-line-start-nowrap], [data-ts-center-hang-glyph],
+      [data-ts-line-start-open-glyph], [data-ts-jukugo-base], [data-ts-plan-gap],
+      [data-ts-plan-ruby], [data-ts-plan-punct], [data-ts-plan-glyph], [data-ts-plan-edge-hang],
+      [data-ts-soft-break], [data-ts-plan-break], [data-ts-plan-hyphen])::before,
+  :where(span.ts-gap, span.ts-half-punct, span.ts-line-end-half,
+      [data-ts-none-run], [data-ts-line-start-nowrap], [data-ts-center-hang-glyph],
+      [data-ts-line-start-open-glyph], [data-ts-jukugo-base], [data-ts-plan-gap],
+      [data-ts-plan-ruby], [data-ts-plan-punct], [data-ts-plan-glyph], [data-ts-plan-edge-hang])::after {
+    content: none !important;
+  }
+
+  span.ts-gap {
+    display: inline-block !important;
+    inline-size: 0 !important;
+    min-block-size: 1ex !important;
+  }
+
+  span.ts-half-punct, span.ts-line-end-half, [data-ts-line-start-nowrap] {
+    display: inline-block !important;
+    min-inline-size: 0 !important;
+    text-indent: 0 !important;
+    text-align: start !important;
+  }
+
+  span.ts-half-punct, span.ts-line-end-half {
+    inline-size: 0.5em !important;
+  }
+
+  [data-ts-none-run], [data-ts-line-start-nowrap] {
+    white-space: nowrap !important;
+  }
+
+  /* 固定断点的段落，正文和探针共用这些盒样式。 */
+  [data-ts-plan] {
+    --ts-plan-styles: 1;
+  }
+
+  [data-ts-plan] span.ts-gap {
+    display: none !important;
+  }
+
+  [data-ts-plan] [data-ts-plan-gap],
+  [data-ts-plan] [data-ts-plan-punct] {
+    display: inline-block !important;
+    box-sizing: content-box !important;
+    min-inline-size: 0 !important;
+    max-inline-size: none !important;
+    padding: 0 !important;
+    border: 0 !important;
+    margin: 0 !important;
+    vertical-align: baseline !important;
+    text-indent: 0 !important;
+    text-align: start !important;
+  }
+
+  [data-ts-plan] [data-ts-plan-gap] {
+    block-size: 0 !important;
+    overflow: clip !important;
+    white-space: pre !important;
+  }
+
+  /* 保留源码空白供复制，但不让盒内换行的基线撑高外层行框。 */
+  [data-ts-plan] [data-ts-plan-gap]:not([data-ts-plan-gap-kind="word"]),
+  [data-ts-plan] [data-ts-plan-edge-space] {
+    line-height: 0 !important;
+  }
+
+  [data-ts-plan] [data-ts-plan-gap-kind="word"] {
+    display: inline !important;
+    white-space: nowrap !important;
+    overflow: visible !important;
+  }
+
+  [data-ts-plan] [data-ts-plan-gap][data-ts-plan-edge-space] {
+    display: inline-block !important;
+    inline-size: 0 !important;
+    white-space: pre !important;
+    overflow: visible !important;
+    opacity: 0 !important;
+  }
+
+  [data-ts-plan] [data-ts-plan-punct] {
+    overflow: visible !important;
+    white-space: nowrap !important;
+  }
+
+  [data-ts-plan] [data-ts-plan-glyph] {
+    display: inline !important;
+  }
+
+  [data-ts-plan] [data-ts-plan-edge-hang] {
+    display: inline-block !important;
+    inline-size: 0 !important;
+    block-size: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    vertical-align: baseline !important;
+  }
+
+  /* 换行与断字符只从父级继承排版属性，不能被 span:empty 隐藏或变成独立盒。 */
+  [data-ts-soft-break],
+  [data-ts-soft-break]::after,
+  [data-ts-plan] :is([data-ts-plan-break], [data-ts-plan-hyphen]),
+  [data-ts-plan] :is([data-ts-plan-break], [data-ts-plan-hyphen])::after {
+    all: unset !important;
+  }
+
+  [data-ts-soft-break]::after,
+  [data-ts-plan] [data-ts-plan-break]::after {
+    content: '\A' !important;
+    white-space: pre !important;
+  }
+
+  [data-ts-plan] [data-ts-plan-hyphen]::after {
+    content: attr(data-ts-plan-hyphen) !important;
+  }
+
+  [data-ts-plan-probe]::before,
+  [data-ts-plan-probe]::after,
+  [data-ts-plan-probe]::marker {
+    content: none !important;
+  }
+
+  [data-ts-plan-probe] [data-ts-plan-probe-has-generated]::before,
+  [data-ts-plan-probe] [data-ts-plan-probe-has-generated]::after {
+    content: none !important;
+  }
+
+  [data-ts-plan-probe] [data-ts-plan-probe-generated]::before {
+    content: var(--ts-plan-probe-content) !important;
+  }
+}
+
+/* 同行熟语保留原始底字和注音节点。新注音不重复写入复制文本。 */
+[data-ts-jukugo-base] > ruby {
+  display: inline !important;
+}
+
+[data-ts-jukugo-base] > ruby > :is(rt, rp, rtc) {
+  display: none !important;
+}
+
+rt[data-ts-jukugo-reading]::before {
+  content: attr(data-ts-jukugo-reading) !important;
+}

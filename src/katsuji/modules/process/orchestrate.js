@@ -1,160 +1,150 @@
-/** 编排：整篇 1–2 步之后，每段从前往后一行做完 3–5 */
-import { mergeHangConfig } from '../core/config.js';
+/** 每段共用一个游标。整篇排版与单步排版只在调用 nextLine 的次数上有差别。 */
+import { clearProgress, resetParagraph, steps, typesetBlocks } from '../core/paragraph-state.js';
+import { hangOptions } from '../core/config.js';
 import { resetGapStyles, resetAllGapStyles, restoreMissingGaps } from './preprocess/segmenter.js';
 import { unwrapHalfPunctInBlock, unwrapNoneRuns } from '../core/punct-wrap.js';
 import { unmergeJukugoInBlock } from '../core/jukugo.js';
 import { glueTwoEmKeepPairs } from './preprocess/combo.js';
 import { relaxBuiltinLineBreak } from './preprocess/line-break.js';
 import { defaultRoot } from '../env.js';
-import { buildBlockLayout } from '../measure/line-width.js';
 import { processLine } from './process-line.js';
 import { applyHangGutter, clearHangGutter } from './hanging-pad.js';
-import { resolveHangingPunctuation } from './typeset-rules.js';
 import { applyPunctForElement, restorePunctFromConfig } from '../core/punct-config.js';
+import { prepareParagraph } from './paragraph/index.js';
+import { createEditor } from './paragraph/dom.js';
+import { setTextFlow } from './paragraph/boxes.js';
+import { recheckPulls } from './paragraph/recheck.js';
+import { createHyphenator } from './hyphenation/hyphen.js';
 
-function hangingFromOptions(options, hangOpts) {
-  if (options && options.hangingPunctuation != null) return options.hangingPunctuation;
-  if (hangOpts && hangOpts.hangingPunctuation != null) return hangOpts.hangingPunctuation;
-  return null;
-}
-
-function hangOptsFromOptions(options) {
-  if (options && options.jukugo != null) mergeHangConfig({ jukugo: options.jukugo });
-  var hangOpts = Object.assign({}, mergeHangConfig(options && options.hang));
-  hangOpts.hangingPunctuation = hangingFromOptions(options, hangOpts);
-  return hangOpts;
-}
-
-function eachTypesetBlock(root, fn) {
-  var blocks = root.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li');
-  for (var b = 0; b < blocks.length; b++) {
-    var block = blocks[b];
-    if (block.closest && block.closest('script, style, textarea, noscript, pre, code')) continue;
-    if (fn(block, b) === true) return;
-  }
-}
-
-function typesetBlocks(root) {
-  var out = [];
-  eachTypesetBlock(root, function (block) {
-    out.push(block);
-  });
-  return out;
-}
-
-function prepareBlock(block, hangingPunctuation) {
-  applyPunctForElement(block);
+function clearLive(block, restore = true, editor) {
   clearHangGutter(block);
-  resetGapStyles(block);
+  if (restore) resetAllGapStyles(block);
+  else resetGapStyles(block);
   unwrapHalfPunctInBlock(block);
   unmergeJukugoInBlock(block);
+  unwrapNoneRuns(block);
+  editor?.reset();
   restoreMissingGaps(block);
-  glueTwoEmKeepPairs(block);
-  applyHangGutter(block, hangingPunctuation);
+}
+
+function prepareLive(block, state, hang, relax) {
+  const { source } = state;
+  const editor = createEditor(block);
+  state.editor = editor;
+  if (source) setTextFlow(block, source.css, editor, relax);
+  if (!state.choices) clearLive(block, false);
+  glueTwoEmKeepPairs(block, editor);
+  if (!source?.frame) applyHangGutter(block, hang.hangingPunctuation);
+  else if (source.frame.gutter) editor.attribute(block, 'data-ts-hang-pad', 'both');
+  state.reset = () => clearLive(block, true, editor);
+}
+
+function finishParagraph(block, state, relax) {
+  if (!state.alternatives) return;
+  const alternatives = state.alternatives;
+  state.alternatives = null;
+  recheckPulls(block, alternatives, state.bind, (choices, earlier) => {
+    // Rewind only the reversible line edits. The source, allowed breaks
+    // and measured frame belong to the paragraph and survive every trial.
+    state.reset();
+    state.choices = choices;
+    state.earlier = earlier;
+    prepareLive(block, state, state.hang, relax);
+    let hint;
+    for (let line = 0; ; line++) {
+      hint = processLine(block, line, state.hang, hint, state);
+      if (!hint) break;
+    }
+  });
+  state.choices = null;
+  state.earlier = null;
+}
+
+function begin(root, options) {
+  clearProgress(root);
+  const relax = options.relaxBuiltinLineBreak !== false;
+  if (relax) relaxBuiltinLineBreak(root);
+  const blocks = typesetBlocks(root);
+  for (const block of blocks) resetParagraph(block);
+  const policy = {
+    relax,
+    hang: hangOptions(options),
+    strategy: options.lineBreakStrategy || 'auto',
+    hyphenate: createHyphenator(options.hyphenate),
+    hanFallback: options.hanFallback !== false,
+  };
+  return { blocks, policy, index: 0, line: 0, paragraph: null, hint: null };
+}
+
+function nextLine(cursor) {
+  const { blocks, policy } = cursor;
+  while (cursor.index < blocks.length) {
+    const block = blocks[cursor.index];
+    applyPunctForElement(block);
+    cursor.paragraph ||= prepareParagraph(block, policy, prepareLive);
+    const hit = processLine(block, cursor.line, cursor.paragraph.hang, cursor.hint, cursor.paragraph);
+    if (hit) {
+      hit.block = block;
+      hit.blockIndex = cursor.index;
+      cursor.hint = { headCharCounts: hit.headCharCounts, metrics: hit.metrics };
+      cursor.line++;
+      return hit;
+    }
+    finishParagraph(block, cursor.paragraph, policy.relax);
+    cursor.index++;
+    cursor.line = 0;
+    cursor.paragraph = cursor.hint = null;
+  }
+  return null;
 }
 
 export function applyHangAvoidance(root, options) {
   root = defaultRoot(root);
   if (!root) return;
-  options = options || {};
-  var hangOpts = hangOptsFromOptions(options);
-  var hangingPunctuation = hangOpts.hangingPunctuation;
-  if (options.relaxBuiltinLineBreak !== false) {
-    relaxBuiltinLineBreak(root);
-    void root.offsetHeight;
+  try {
+    const cursor = begin(root, options || {});
+    while (nextLine(cursor)) { /* exhaust the same cursor used for stepping */ }
+  } catch (error) {
+    resetHangAdjustments(root);
+    throw error;
+  } finally {
+    restorePunctFromConfig();
   }
-  eachTypesetBlock(root, function (block) {
-    prepareBlock(block, hangingPunctuation);
-    var L = 0;
-    var hint = null;
-    while (true) {
-      var hit = processLine(block, L, hangOpts, hint);
-      if (!hit) break;
-      hint = { headCharCounts: hit.headCharCounts, metrics: hit.metrics };
-      L += 1;
-    }
-  });
-  restorePunctFromConfig();
 }
 
-/** 清掉避头尾 / 连写 / 行宽余量，保留 apply() 插入的 ts-gap */
+/** 清掉避头尾、连写和行宽余量，保留 apply() 插入的 ts-gap。 */
 export function resetHangAdjustments(root) {
   root = defaultRoot(root);
   if (!root) return;
-  eachTypesetBlock(root, function (block) {
-    clearHangGutter(block);
-    resetAllGapStyles(block);
-    unwrapHalfPunctInBlock(block);
-    unmergeJukugoInBlock(block);
-    unwrapNoneRuns(block);
-    restoreMissingGaps(block);
-  });
-  restorePunctFromConfig();
-  if (root.nodeType === 1) {
-    root.removeAttribute('data-ts-step-phase');
-    root.removeAttribute('data-ts-step-block');
-    root.removeAttribute('data-ts-step-line');
+  clearProgress(root);
+  try {
+    for (const block of typesetBlocks(root)) {
+      if (!resetParagraph(block)) clearLive(block);
+    }
     relaxBuiltinLineBreak(root);
-    void root.offsetHeight;
+  } finally {
+    restorePunctFromConfig();
   }
 }
 
-/**
- * 单步：一次做完一行的第 3–5 步。
- * @returns {object|null} 本步结果；没有更多行时为 null
- */
+/** 一次完成一行。重复调用至 null，再次开始前调用 resetHangAdjustments。 */
 export function stepHangAvoidance(root, options) {
   root = defaultRoot(root);
   if (!root) return null;
-  options = options || {};
-  var hangOpts = hangOptsFromOptions(options);
-  var hangingPunctuation = hangOpts.hangingPunctuation;
-
-  if (options.relaxBuiltinLineBreak !== false) {
-    relaxBuiltinLineBreak(root);
-    void root.offsetHeight;
-  }
-
-  if (root.getAttribute && root.getAttribute('data-ts-step-phase') !== 'lines') {
-    eachTypesetBlock(root, function (block) {
-      prepareBlock(block, hangingPunctuation);
-    });
+  try {
+    const cursor = steps.get(root) || begin(root, options || {});
+    steps.set(root, cursor);
+    const hit = nextLine(cursor);
     if (root.nodeType === 1) {
       root.setAttribute('data-ts-step-phase', 'lines');
-      root.setAttribute('data-ts-step-block', '0');
-      root.setAttribute('data-ts-step-line', '0');
+      root.setAttribute('data-ts-step-block', String(cursor.index));
+      root.setAttribute('data-ts-step-line', String(cursor.line));
     }
+    return hit;
+  } catch (error) {
+    resetHangAdjustments(root);
+    throw error;
+  } finally {
+    restorePunctFromConfig();
   }
-
-  var blocks = typesetBlocks(root);
-  var b = parseInt(root.getAttribute && root.getAttribute('data-ts-step-block'), 10) || 0;
-  var L = parseInt(root.getAttribute && root.getAttribute('data-ts-step-line'), 10) || 0;
-
-  while (b < blocks.length) {
-    var block = blocks[b];
-    var layout = buildBlockLayout(block);
-    if (!layout || L >= layout.heads.length) {
-      b += 1;
-      L = 0;
-      continue;
-    }
-    var hit = processLine(block, L, hangOpts);
-    var blockIndex = b;
-    L += 1;
-    var after = buildBlockLayout(block);
-    if (!after || L >= after.heads.length) {
-      b += 1;
-      L = 0;
-    }
-    if (root.nodeType === 1) {
-      root.setAttribute('data-ts-step-block', String(b));
-      root.setAttribute('data-ts-step-line', String(L));
-    }
-    if (hit) {
-      hit.block = block;
-      hit.blockIndex = blockIndex;
-      return hit;
-    }
-  }
-  return null;
 }

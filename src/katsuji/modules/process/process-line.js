@@ -1,14 +1,19 @@
 /** 一行：第 3 步 → 第 4 步 → 第 5 步（含 5′） */
 import { buildBlockLayout, charItemRubyEl } from '../measure/line-width.js';
 import { isHardLineEnd } from '../measure/paragraph-items.js';
-import { mergeJukugoOnLine } from '../core/jukugo.js';
-import { applyLineEndOnLine, snapshotLinePair, fillLineLeftover, restoreDisplacedHangs } from './line-end.js';
+import { mergeSplitJukugo } from '../core/jukugo.js';
+import {
+  keepGroupTogether, alignSoftLines, applyLineEndOnLine, snapshotLinePair, fillLineLeftover,
+  mergeJukugoOnLine, restoreDisplacedHangs, hangRemainingLineEnd,
+} from './line-end.js';
 import { hangConfig } from '../core/config.js';
 import { trySpaceOnEdgeStart } from './postprocess/space-on-edge.js';
 import { glueTwoEmKeepPairs, applyComboSymbolsOnLine } from './preprocess/combo.js';
-import { lineStepPlan, resolveHangingPunctuation } from './typeset-rules.js';
+import { isBuiltInDecider, isHangable, lineStepPlan, resolveHangingPunctuation } from './typeset-rules.js';
 import { punctHit } from './postprocess/edge-shared.js';
 import { applyPunctForElement } from '../core/punct-config.js';
+import { alignSidewaysRuby } from './paragraph/sideways.js';
+import { tryEarlierBoundary } from './paragraph/recheck.js';
 
 function collectGapsFromParts(parts) {
   var gaps = [];
@@ -52,10 +57,8 @@ function frozenCountsForLine(hint, L) {
   return hint.headCharCounts.slice();
 }
 
-export function processLine(block, L, hangOpts, layoutHint) {
-  hangOpts = hangOpts || hangConfig;
-  applyPunctForElement(block);
-  var hp = resolveHangingPunctuation(hangOpts.hangingPunctuation);
+function liveLine(block, L, hangOpts, layoutHint, paragraph) {
+  const hp = resolveHangingPunctuation(hangOpts.hangingPunctuation);
   var frozen = frozenCountsForLine(layoutHint, L);
   var metrics = layoutHint && layoutHint.metrics ? layoutHint.metrics : null;
 
@@ -85,33 +88,21 @@ export function processLine(block, L, hangOpts, layoutHint) {
     return next;
   }
 
-  function finish(parts, charEl) {
-    var hit = lineHit(L, parts, charEl);
-    if (layout && layout.headCharCounts) hit.headCharCounts = layout.headCharCounts;
-    if (metrics) hit.metrics = metrics;
-    return hit;
-  }
-
-  var layout = relayout();
+  let layout = relayout();
   if (!layout || L < 0 || L >= layout.heads.length) return null;
-  var plan = lineStepPlan(L, layout.heads.length, {
-    lineEndsBeforeBr: !!(layout.lineEndsBeforeBr && layout.lineEndsBeforeBr[L]),
-  });
-  var parts = [];
-  var charEl = null;
+  const parts = [];
+  let preCombo = null;
 
-  if (plan.step3) {
-    var s3 = trySpaceOnEdgeStart(layout, L, hp);
+  function start() {
+    var s3 = trySpaceOnEdgeStart(layout, L, hp, paragraph);
     if (s3) {
       parts.push(s3);
-      if (s3.charEl) charEl = s3.charEl;
       layout = relayout();
-      if (!layout || L >= layout.heads.length) return finish(parts, charEl);
     }
   }
 
-  var preCombo = null;
-  if (plan.step4) {
+  function interior() {
+    if (!layout || L >= layout.heads.length) return;
     if (glueTwoEmKeepPairs(block)) layout = relayout() || layout;
     if (layout && L + 1 < layout.heads.length) preCombo = snapshotLinePair(layout, L);
     var comboPass = 0;
@@ -124,12 +115,32 @@ export function processLine(block, L, hangOpts, layoutHint) {
     }
   }
 
-  if (plan.step5) {
-    if (layout && L + 1 < layout.heads.length) {
-      var s5 = applyLineEndOnLine(layout, L, hangOpts, preCombo);
+  function end() {
+    // Decide before shortening the former line end. A closing mark that
+    // now falls inside the next line keeps its ordinary width and gap.
+    if (layout && tryEarlierBoundary(layout, L, paragraph)) {
+      layout = relayout() || layout;
+      return;
+    }
+    while (layout && !isHardLineEnd(layout, L) && mergeSplitJukugo(layout, L, hangOpts, charItemRubyEl)) {
+      preCombo = null;
+      layout = relayout();
+    }
+    if (layout && !isHardLineEnd(layout, L)) {
+      paragraph?.bind?.(layout.items);
+      let options = hangOpts;
+      const decide = hangOpts.strategyDecider;
+      if (paragraph && decide && !isBuiltInDecider(decide)) {
+        options = { ...hangOpts, strategyDecider(...args) {
+          const choice = decide(...args);
+          // Reflow may renumber lines. Keep a veto tied to the source position.
+          if (choice === 'none') (paragraph.naturalHeads ??= new Set()).add(layout.headCharCounts[L]);
+          return choice;
+        } };
+      }
+      var s5 = applyLineEndOnLine(layout, L, options, preCombo, paragraph);
       if (s5) {
         parts.push(s5);
-        if (s5.charEl) charEl = s5.charEl;
         layout = relayout();
         if (!s5.usedPushFallback && layout && L < layout.heads.length) {
           var more = applyComboSymbolsOnLine(layout, L);
@@ -140,16 +151,76 @@ export function processLine(block, L, hangOpts, layoutHint) {
         }
       }
     }
+  }
+
+  // Moving a group or narrowing a reading can expose a different end
+  // mark. Keep authored ends and the author's per-line veto intact.
+  function recheckSoftEnd() {
+    if (!layout || hp.hangRight === 'none' || isHardLineEnd(layout, L) ||
+        paragraph?.naturalHeads?.has(layout.headCharCounts[L])) return;
+    const charEl = hangRemainingLineEnd(layout, L, hp);
+    if (!charEl) return;
+    parts.push(punctHit('line-end', L, [], { charEl }));
+    layout = relayout() || layout;
+  }
+
+  function merge() {
     if (layout && L < layout.heads.length && !isHardLineEnd(layout, L)) {
-      var merged = mergeJukugoOnLine(layout, L, hangOpts, charItemRubyEl);
+      const next = layout.headCharCounts[L + 1];
+      var merged = mergeJukugoOnLine(layout, L, hangOpts, paragraph?.editor);
       if (merged) {
         if (block) void block.offsetHeight;
         layout = relayout() || layout;
+        // A narrower merged ruby can pull the base back but leave its stop
+        // at the next head. Reconsider that new boundary once, after merging.
+        const first = layout.items[layout.heads[L + 1]];
+        if (first && next !== layout.headCharCounts[L + 1] && isHangable(first.ch, hp.hangRight) &&
+            !paragraph?.naturalHeads?.has(layout.headCharCounts[L])) {
+          preCombo = null;
+          end();
+        }
+        recheckSoftEnd();
         fillLineLeftover(layout, L, null);
       }
     }
   }
 
-  if (restoreDisplacedHangs(block, frozen)) layout = relayout() || layout;
-  return finish(parts, charEl);
+  return {
+    count: layout.heads.length, hard: !!layout.lineEndsBeforeBr?.[L], parts,
+    start, interior, end, merge,
+    finish() {
+      if (restoreDisplacedHangs(block, frozen, L, paragraph)) layout = relayout() || layout;
+      const pushed = layout && keepGroupTogether(layout, L, hangOpts, paragraph);
+      if (pushed) {
+        parts.push(pushed);
+        layout = relayout();
+        recheckSoftEnd();
+      }
+      // A subsequent opening bracket or combo can still reflow into this line.
+      // Settle all physical edges using fresh, unfrozen boundaries at paragraph end.
+      if (layout && L + 1 >= layout.heads.length) {
+        alignSidewaysRuby(block, paragraph);
+        alignSoftLines(block, paragraph?.naturalHeads, paragraph?.editor);
+      }
+      return { headCharCounts: layout?.headCharCounts, metrics };
+    },
+  };
+}
+
+export function processLine(block, L, hangOpts = hangConfig, layoutHint, paragraph) {
+  applyPunctForElement(block);
+  const line = paragraph?.lineAt
+    ? paragraph.lineAt(L)
+    : liveLine(block, L, hangOpts || hangConfig, layoutHint, paragraph);
+  if (!line) return null;
+  const steps = lineStepPlan(L, line.count, { lineEndsBeforeBr: line.hard });
+  if (steps.step3) line.start();
+  if (steps.step4) line.interior();
+  if (steps.step5) {
+    line.end();
+    line.merge();
+  }
+  const hint = line.finish();
+  const charEl = line.parts.findLast(part => part.charEl)?.charEl || null;
+  return Object.assign(lineHit(L, line.parts, charEl), hint);
 }

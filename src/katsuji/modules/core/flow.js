@@ -9,17 +9,16 @@ export var HANG_START_MAR = 'margin-inline-start';
 export function writingModeOf(el) {
   if (!el || !win || !win.getComputedStyle) return 'horizontal-tb';
   var m = String(win.getComputedStyle(el).writingMode || '').toLowerCase();
-  if (m === 'vertical-rl' || m === 'vertical-lr') return m;
+  if (/^(vertical|sideways)-(rl|lr)$/.test(m)) return m;
   return 'horizontal-tb';
 }
 
-export function isVerticalWritingMode(el) {
-  var m = writingModeOf(el);
-  return m === 'vertical-rl' || m === 'vertical-lr';
+export function hasVerticalInlineAxis(el) {
+  return writingModeOf(el) !== 'horizontal-tb';
 }
 
 export function flowOf(el) {
-  return { vertical: isVerticalWritingMode(el) };
+  return { vertical: hasVerticalInlineAxis(el) };
 }
 
 export function rectInline(rect, vertical) {
@@ -40,7 +39,7 @@ export function rectLineThick(rect, vertical) {
 /** clientWidth/Height 是整数 CSS px；减 2px 给 UA 折行留子像素余量（Chrome 竖排约需 2）。 */
 export function contentInlinePx(block) {
   if (!block) return 0;
-  var vertical = isVerticalWritingMode(block);
+  var vertical = hasVerticalInlineAxis(block);
   var box = vertical ? block.clientHeight || 0 : block.clientWidth || 0;
   if (!win || !win.getComputedStyle) return Math.max(0, box - 2);
   var cs = win.getComputedStyle(block);
@@ -56,11 +55,11 @@ export function setCssEm(el, prop, em) {
     return;
   }
   if (typeof em === 'number') {
-    if (Math.abs(em) < 1e-9) el.style.setProperty(prop, '0');
-    else el.style.setProperty(prop, em.toFixed(6).replace(/\.?0+$/, '') + 'em');
+    if (Math.abs(em) < 1e-9) el.style.setProperty(prop, '0', 'important');
+    else el.style.setProperty(prop, em.toFixed(6).replace(/\.?0+$/, '') + 'em', 'important');
     return;
   }
-  el.style.setProperty(prop, String(em));
+  el.style.setProperty(prop, String(em), 'important');
 }
 
 export function readCssPx(el, prop) {
@@ -112,13 +111,13 @@ export function resetGapEdge(el) {
 
 export function setHangEnd(el) {
   if (!el) return el;
-  el.style.setProperty(HANG_END_MAR, '-0.5em');
+  el.style.setProperty(HANG_END_MAR, '-0.5em', 'important');
   return el;
 }
 
 export function setHangStart(el) {
   if (!el) return el;
-  el.style.setProperty(HANG_START_MAR, '-0.5em');
+  el.style.setProperty(HANG_START_MAR, '-0.5em', 'important');
   return el;
 }
 
@@ -147,7 +146,7 @@ export function copyHostInlineSize(clone, host) {
   var px = contentInlinePx(host);
   if (!(px > 0)) {
     var r = host.getBoundingClientRect && host.getBoundingClientRect();
-    px = r ? rectInline(r, isVerticalWritingMode(host)) : 0;
+    px = r ? rectInline(r, hasVerticalInlineAxis(host)) : 0;
   }
   if (px > 0) clone.style.setProperty('inline-size', px + 'px');
 }

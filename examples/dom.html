@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DOM 排版样张 · Katsuji</title>
+<link rel="stylesheet" href="../src/katsuji/styles/katsuji.css">
+<style>
+  :root { background:#f3efe7; color:#28231f; font:16px/1.55 system-ui,sans-serif; accent-color:#a23423; }
+  body { margin:0 auto; padding:clamp(16px,4vw,48px); max-width:1120px; }
+  nav, header, .toolbar, .legend { display:flex; flex-wrap:wrap; align-items:center; gap:12px 24px; }
+  nav { justify-content:space-between; font-size:14px; }
+  nav b, .warn { color:#a23423; }
+  nav b { letter-spacing:.1em; }
+  a { color:#583b70; text-underline-offset:.2em; }
+  h1 { font:600 clamp(25px,4vw,38px)/1.25 "Songti SC",serif; margin:.65em 0; }
+  h2 { font-size:16px; margin:0 0 8px; }
+  .toolbar { border-block:1px solid #c7b9a7; padding:16px 0; gap:12px; font-size:14px; }
+  label { display:flex; align-items:center; gap:6px; }
+  select { font:inherit; padding:6px; color:inherit; background:#fffdf8; border:1px solid #b5a692; border-radius:4px; }
+  .legend, summary, #readout { font-size:14px; color:#615849; }
+  .legend { margin:14px 0; gap:6px 18px; }
+  .legend i { display:inline-block; width:1.6em; vertical-align:middle; border-top:1px dashed; margin-right:6px; }
+  .first { color:#196c71; }
+  .last { color:#a23423; }
+  main { display:grid; grid-template-columns:minmax(0,3fr) minmax(290px,2fr); gap:26px; }
+  .viewport { border:1px solid #d7cbbb; overflow:auto; background:#fffdf8; }
+  .paper { position:relative; padding:30px; width:max-content; margin:auto; }
+  #host { width:16em; font:16px/1.25 "PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",sans-serif; }
+  #host p { overflow-wrap:anywhere; }
+  #guide { position:absolute; pointer-events:none; inset:0; }
+  #guide i { position:absolute; }
+  #guide .gap { background:#b33520; }
+  #readout { margin:10px 0 14px; }
+  #readout .worst { display:block; font-variant-numeric:tabular-nums; }
+  table { font-size:14px; width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  td, th { padding:6px 0; border-bottom:1px solid #d7cbbb; text-align:left; vertical-align:baseline; }
+  td:first-child { width:2em; color:#716556; }
+  td:nth-child(2) { overflow-wrap:anywhere; }
+  td:last-child, th:last-child { text-align:right; width:6em; }
+  details { border-top:1px solid #c7b9a7; padding-top:12px; margin-top:24px; }
+  summary { cursor:pointer; }
+  pre { font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  @media(max-width:750px) {
+    main { display:block; }
+    aside { margin-top:20px; }
+    .paper { padding:16px; }
+    .toolbar { align-items:flex-start; }
+    .toolbar label:has(select) { width:100%; justify-content:space-between; }
+    select { flex:1; max-width:calc(100% - 5em); }
+  }
+</style>
+<nav><b>KATSUJI</b><a href="mixed.html?guides=1&hang=1&width=270">中西文混排样张</a></nav>
+<header><h1>DOM 排版样张</h1></header>
+<div class="toolbar">
+  <label>文本结构 <select id="fixture"></select></label>
+  <label>书写方向 <select id="mode"></select></label>
+  <label>栏宽预设 <select id="profile"></select></label>
+  <label>西文断字 <select id="hyphenate"></select></label>
+  <label><input type="checkbox" id="snap" checked>整数 em 行长</label>
+</div>
+<div class="legend">
+  <span><i class="first"></i>正文起边</span><span><i class="last"></i>正文末边</span>
+  <span>保留作者缩进，禁用汉字补白</span>
+  <span>红线标出行尾缺口。补不齐的行保留自然间距。</span>
+</div>
+<main>
+  <div>
+    <div class="viewport"><div class="paper"><div id="host"></div><div id="guide" aria-hidden="true"></div></div></div>
+    <div id="readout" role="status">等待字体加载…</div>
+  </div>
+  <aside>
+    <h2>本机实排行尾</h2>
+    <table>
+      <thead><tr><th>行</th><th>可见正文</th><th>偏差 / px</th></tr></thead>
+      <tbody id="results"></tbody>
+    </table>
+    <p class="legend">正值表示未到末边，负值表示越线。绝对值小于 0.05px 的非零偏差显示为 ≈0。自然收尾不计偏差。</p>
+  </aside>
+</main>
+<details><summary>查看原始 HTML 和样式</summary><pre id="source"></pre></details>
+<script type="module">
+  import Katsuji from '../src/katsuji/index.js';
+  import { fixtures, profiles, modes, sampleSection, sampleOptions } from './dom-samples.js';
+
+  const get = id => document.getElementById(id);
+  const params = new URLSearchParams(location.search);
+  const fixture = get('fixture'), mode = get('mode'), profile = get('profile'), snap = get('snap');
+  const hyphenate = get('hyphenate');
+  const names = [
+    '链接、下划线、斜体与删除线', '字偶距与连字', '小型大写与上下标', '上下文选择器', '大小写转换',
+    '跨行边框 · 分片', '跨行边框 · 复制', '隐藏与透明容器', '前后伪元素', '注音与熟语',
+    '自定义熟语', '自定义行内元素', '行内弹性盒与网格', '按钮与 SVG', '定位与隐藏',
+    '方向隔离', '直立、侧转与纵中横', '旋转的行内盒', '制表符与显式换行', '保留空白',
+    '数值与标点连写', '代理对、重音与表情', '首行缩进', '混合单位悬挂缩进', '小数边框与内边距',
+    '作者两端对齐', '嵌套缩放', '选择器与缩放', '局部缩放', '引号与西文标点',
+  ];
+  function choices(control, values, labels, fallback) {
+    for (const [i, value] of values.entries()) control.add(new Option(labels[i], value));
+    const requested = params.get(control.id);
+    control.value = values.includes(requested) ? requested : fallback;
+  }
+  choices(fixture, fixtures.map(row => row[0]), names, 'inline-styles');
+  choices(mode, modes, ['横排', '竖排 · 从右到左', '竖排 · 从左到右', '侧排 · 从右到左', '侧排 · 从左到右'], modes[0]);
+  choices(profile, profiles.map(p => String(p.size)),
+    ['158.75px · 不悬挂', '213.5px · 末边悬挂', '278.25px · 两边悬挂'], '213.5');
+  choices(hyphenate, ['preset', 'auto', 'off'], ['跟随预设', '自动断字', '关闭自动断字'], 'preset');
+  snap.checked = params.get('snap') !== '0';
+
+  const host = get('host'), overlay = get('guide'), results = get('results');
+  function measure(p) {
+    const box = p.getBoundingClientRect(), origin = overlay.getBoundingClientRect();
+    const css = getComputedStyle(p), zoom = p.currentCSSZoom || 1;
+    const vertical = css.writingMode !== 'horizontal-tb';
+    const reverse = css.writingMode === 'sideways-lr';
+    const length = vertical ? box.height : box.width;
+    const inset = side => (parseFloat(css['paddingInline' + side]) + parseFloat(css['borderInline' + side + 'Width'])) * zoom;
+    const start = (vertical ? box.top - origin.top : box.left - origin.left);
+    const first = start + (reverse ? length - inset('Start') : inset('Start'));
+    const last = start + (reverse ? inset('End') : length - inset('End'));
+    function mark(name, from, to, cross, size) {
+      const line = document.createElement('i');
+      line.className = name;
+      const offset = Math.min(from, to);
+      const span = Math.abs(to - from);
+      Object.assign(line.style, {
+        left: (vertical ? cross : offset) + 'px', top: (vertical ? offset : cross) + 'px',
+        width: (vertical ? size : span) + 'px', height: (vertical ? span : size) + 'px',
+      });
+      if (name !== 'gap') line.style[vertical ? 'borderTop' : 'borderLeft'] = '1px dashed';
+      overlay.append(line);
+    }
+    const visual = Katsuji.measureBlockVisualLines(p).lines;
+    const plan = Katsuji.measurePlannedLines(p);
+    const clean = text => text.replace(/[\s\u00ad\u200b]/gu, '');
+    if (!plan.length || visual.length !== plan.length || visual.some((row, i) => clean(row.text) !== clean(plan[i].text))) {
+      throw Error('实际换行和计划不同');
+    }
+    const cross = vertical ? box.left - origin.left : box.top - origin.top;
+    mark('first', first, first, cross, vertical ? box.width : box.height);
+    mark('last', last, last, cross, vertical ? box.width : box.height);
+    let checked = 0, short = 0, over = 0, largest = 0, line = 0;
+    for (const [i, row] of visual.entries()) {
+      const tr = results.insertRow();
+      tr.insertCell().textContent = i + 1;
+      tr.insertCell().textContent = row.text + (plan[i].hyphen || '');
+      const cell = tr.insertCell(), delta = row.renderedResidual;
+      if (delta === null && plan[i].renderedResidual === null && ['end', 'hard'].includes(plan[i].breakType)) {
+        cell.textContent = '自然收尾';
+        continue;
+      }
+      if (!Number.isFinite(delta) || !row.endRect) throw Error('缺少第 ' + (i + 1) + ' 行的读数');
+      checked++;
+      cell.title = delta + ' px';
+      cell.textContent = delta === 0 ? '0' : Math.abs(delta) < 0.05 ? '≈0' : delta.toFixed(2);
+      if (Math.abs(delta) >= 0.05) {
+        if (delta > 0) short++;
+        else over++;
+        if (Math.abs(delta) > Math.abs(largest)) {
+          largest = delta;
+          line = i + 1;
+        }
+        cell.className = 'warn';
+        const edge = vertical ? row.endRect.left - origin.left : row.endRect.bottom - origin.top - 2;
+        mark('gap', last, last + (reverse ? 1 : -1) * delta * zoom, edge, 2);
+      }
+    }
+    const width = +(Math.abs(last - first) / zoom).toFixed(2);
+    const readout = get('readout');
+    readout.textContent = '正文框行长 ' + width + 'px · 实测 ' + checked + ' 行 · 未到 ' + short + ' 行 · 越线 ' + over + ' 行';
+    if (line) {
+      const worst = document.createElement('strong');
+      worst.className = 'warn worst';
+      worst.textContent = '最大偏差在第 ' + line + ' 行（' + largest.toFixed(2) + 'px）';
+      readout.append(worst);
+    }
+  }
+
+  let revision = 0;
+  async function render() {
+    const current = ++revision;
+    document.body.dataset.status = 'working';
+    get('readout').textContent = '排版中…';
+    const query = new URLSearchParams({ fixture: fixture.value, mode: mode.value, profile: profile.value, snap: snap.checked ? 1 : 0 });
+    if (hyphenate.value !== 'preset') query.set('hyphenate', hyphenate.value);
+    history.replaceState(null, '', '?' + query);
+    Katsuji.resetHangAdjustments(host);
+    Katsuji.unrelaxBuiltinLineBreak(host);
+    overlay.replaceChildren();
+    results.replaceChildren();
+    const config = { ...profiles[profile.selectedIndex] };
+    const preset = config.hyphenate === 'custom' ? '仅 typography' : config.hyphenate ? '自动' : '关闭';
+    hyphenate.options[0].textContent = '预设 · ' + preset;
+    if (hyphenate.value !== 'preset') config.hyphenate = hyphenate.value === 'auto' ? 'default' : false;
+    const section = sampleSection(fixtures[fixture.selectedIndex], mode.value, config);
+    const p = section.querySelector('p');
+    host.replaceChildren(section);
+    get('source').textContent = section.outerHTML;
+    // Let the new text start loading its fonts before reading fonts.ready.
+    await new Promise(requestAnimationFrame);
+    await document.fonts.ready;
+    await new Promise(requestAnimationFrame);
+    if (revision !== current) return;
+    Katsuji.applyPunctPreset('default');
+    Katsuji.setPunctConfig(config.punct);
+    Katsuji.apply(host);
+    Katsuji.applyHangAvoidance(host, sampleOptions(config, snap.checked));
+    // Vertical ruby can be wider than its container's intrinsic estimate.
+    // Center the actual line boxes without changing the containing block.
+    host.parentElement.style.width = p.getBoundingClientRect().width + 'px';
+    measure(p);
+    const viewport = document.querySelector('.viewport');
+    viewport.scrollLeft = mode.value.endsWith('-rl') ? viewport.scrollWidth : 0;
+    document.body.dataset.status = 'ready';
+  }
+
+  let pending;
+  function update() {
+    cancelAnimationFrame(pending);
+    render().catch(error => {
+      document.body.dataset.status = 'error';
+      get('readout').textContent = '无法核对 · ' + error.message;
+    });
+  }
+  // The font advance can change even when the column width stays the same.
+  // Refit before reading the guides and the table for the new frame.
+  function schedule() {
+    revision++;
+    document.body.dataset.status = 'working';
+    cancelAnimationFrame(pending);
+    pending = requestAnimationFrame(update);
+  }
+  document.querySelector('.toolbar').addEventListener('change', update);
+  window.addEventListener('resize', schedule);
+  document.fonts.addEventListener('loadingdone', () => {
+    // A pending render already waits for these fonts.
+    if (document.body.dataset.status !== 'working') schedule();
+  });
+  update();
+</script>
+</html>

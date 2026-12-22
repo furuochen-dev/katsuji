@@ -1,13 +1,14 @@
 /** @layer 0 禁则与组合符号分类（按 ts-gap 侧） */
 
-export var DEFAULT_GAP_BEFORE = '（【「『《〈〔［' + '\u201C\u2018' + '(';
+const bracketPairs = ['（）', '【】', '「」', '『』', '《》', '〈〉', '〔〕', '［］', '｛｝', '()', '[]', '{}'];
+export const CLOSING_BRACKETS = bracketPairs.map(pair => pair[1]).join('');
+export var DEFAULT_GAP_BEFORE = bracketPairs.map(pair => pair[0]).join('') + '\u201C\u2018';
 export var DEFAULT_GAP_NONE = '…～％‰℃°—';
 /** 打开右挂且 stops 时的 `可悬挂`。西文 `,` `.` 不进这版 */
 export var DEFAULT_HANGABLE_STOPS = '，。、';
 export var DEFAULT_GAP_AFTER =
   '，。、；：？！' +
-  '）】｝〉》」』' +
-  ')]}' +
+  CLOSING_BRACKETS +
   '\u201D\u2019' +
   '·' +
   ';:!?';

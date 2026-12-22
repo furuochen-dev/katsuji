@@ -19,13 +19,6 @@
         margin: 0;
         overflow-wrap: anywhere;
       }
-      #host span.ts-gap {
-        display: inline-block;
-        vertical-align: baseline;
-        inline-size: 0;
-        min-block-size: 1ex;
-        box-sizing: content-box;
-      }
     </style>
   </head>
   <body>
@@ -34,6 +27,7 @@
       try {
         var mod = await import('../../src/katsuji/index.js');
         window.Katsuji = mod.default;
+        window.alignment = await import('../support/alignment.js');
         window.__katsujiReady = true;
       } catch (err) {
         window.__katsujiError = String(err && err.stack ? err.stack : err);

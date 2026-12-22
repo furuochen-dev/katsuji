@@ -2,135 +2,68 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { collectLineEndHangGaps } from '../src/katsuji/modules/measure/paragraph-items.js';
 
-function gapEl(attrs) {
-  attrs = attrs || {};
-  return {
-    getAttribute: function (name) {
-      return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null;
-    },
-  };
+const char = ch => ({ type: 'char', ch });
+const gap = name => ({ type: 'gap', el: { getAttribute: key => name === key ? '1' : null } });
+
+function candidate(items, last, removed) {
+  return collectLineEndHangGaps(items, { startIndex: 0, endIndex: items.length - 1 }, last, removed);
 }
 
-describe('第 5 步抽缝：压入只走行内，行尾后缝不摊', function () {
-  it('本行没有行内缝、只剩后有空后面那条：压入缝数 0，推出缝数 0', function () {
-    var trailing = gapEl();
-    var items = [
-      { type: 'char', ch: '汉' },
-      { type: 'char', ch: '字' },
-      { type: 'char', ch: '」' },
-      { type: 'gap', el: trailing },
-      { type: 'char', ch: '。' },
-    ];
-    var gaps = collectLineEndHangGaps(items, { startIndex: 0, endIndex: 3 }, 2);
-    assert.equal(gaps.interiorGaps.length, 0);
-    assert.deepEqual(gaps.trailingGaps, [trailing]);
-    assert.deepEqual(gaps.pullGaps, []);
-    assert.deepEqual(gaps.pushGaps, []);
+describe('第 5 步只用候选行内保留的缝', () => {
+  it('原行尾后面一条缝在未压入时不参与，抽进下行首组后参与', () => {
+    const seam = gap();
+    const items = [char('汉'), char('字'), char('」'), seam, char('下')];
+    assert.deepEqual(candidate(items, 2), { interiorGaps: [], trailingGaps: [seam.el] });
+    assert.deepEqual(candidate(items, 4), { interiorGaps: [seam.el], trailingGaps: [] });
   });
 
-  it('行内缝和行尾缝都在时：压入只走行内那条，推出也只动行内', function () {
-    var interior = gapEl();
-    var trailing = gapEl();
-    var items = [
-      { type: 'char', ch: '汉' },
-      { type: 'char', ch: '，' },
-      { type: 'gap', el: interior },
-      { type: 'char', ch: '字' },
-      { type: 'char', ch: '」' },
-      { type: 'gap', el: trailing },
-      { type: 'char', ch: '下' },
-    ];
-    var gaps = collectLineEndHangGaps(items, { startIndex: 0, endIndex: 5 }, 4);
-    assert.deepEqual(gaps.interiorGaps, [interior]);
-    assert.deepEqual(gaps.trailingGaps, [trailing]);
-    assert.deepEqual(gaps.pullGaps, [interior]);
-    assert.deepEqual(gaps.pushGaps, [interior]);
+  it('抽入后保留两条缝，连写要删掉的一条在试算时就排除', () => {
+    const inside = gap();
+    const seam = gap();
+    const items = [char('汉'), char('，'), inside, char('字'), char('」'), seam, char('。')];
+    assert.deepEqual(candidate(items, 4), { interiorGaps: [inside.el], trailingGaps: [seam.el] });
+    assert.deepEqual(candidate(items, 6).interiorGaps, [inside.el, seam.el]);
+    assert.deepEqual(candidate(items, 6, new Set([seam.el])).interiorGaps, [inside.el]);
   });
 
-  it('行尾是汉字、后面没有缝：压入推出都是空', function () {
-    var items = [
-      { type: 'char', ch: '汉' },
-      { type: 'char', ch: '字' },
-      { type: 'char', ch: '下' },
-    ];
-    var gaps = collectLineEndHangGaps(items, { startIndex: 0, endIndex: 1 }, 1);
-    assert.deepEqual(gaps.pullGaps, []);
-    assert.deepEqual(gaps.pushGaps, []);
+  it('行尾是汉字、后面没有缝', () => {
+    const items = [char('汉'), char('字'), char('下')];
+    for (const last of [1, 2]) assert.deepEqual(candidate(items, last), { interiorGaps: [], trailingGaps: [] });
   });
 
-  it('推出前有空：括号前的缝和新行尾后的缝都不摊', function () {
-    var interior = gapEl();
-    var newEndTrail = gapEl();
-    var openBefore = gapEl();
-    var items = [
-      { type: 'char', ch: '汉' },
-      { type: 'char', ch: '，' },
-      { type: 'gap', el: interior },
-      { type: 'char', ch: '字' },
-      { type: 'char', ch: '：' },
-      { type: 'gap', el: newEndTrail },
-      { type: 'gap', el: openBefore },
-      { type: 'char', ch: '（' },
-    ];
-    var lastIdx = 7;
-    var stayEndIdx = 4;
-    var gaps = collectLineEndHangGaps(items, { startIndex: 0, endIndex: 7 }, lastIdx, stayEndIdx);
-    assert.deepEqual(gaps.interiorGaps, [interior, newEndTrail, openBefore]);
-    assert.deepEqual(gaps.pushGaps, [interior]);
-    assert.ok(gaps.pushGaps.indexOf(openBefore) < 0);
-    assert.ok(gaps.pushGaps.indexOf(newEndTrail) < 0);
+  it('推出开括号时不摊它前面的缝和新行尾后的缝', () => {
+    const inside = gap();
+    const after = gap();
+    const before = gap();
+    const items = [char('汉'), char('，'), inside, char('字'), char('：'), after, before, char('（')];
+    assert.deepEqual(candidate(items, 7).interiorGaps, [inside.el, after.el, before.el]);
+    assert.deepEqual(candidate(items, 4), { interiorGaps: [inside.el], trailingGaps: [after.el, before.el] });
   });
 
-  it('不推字时推出缝仍是行内缝', function () {
-    var interior = gapEl();
-    var trailing = gapEl();
-    var items = [
-      { type: 'char', ch: '汉' },
-      { type: 'char', ch: '，' },
-      { type: 'gap', el: interior },
-      { type: 'char', ch: '字' },
-      { type: 'gap', el: trailing },
-    ];
-    var gaps = collectLineEndHangGaps(items, { startIndex: 0, endIndex: 4 }, 3, 3);
-    assert.deepEqual(gaps.pushGaps, [interior]);
+  it('不推字时排除行尾后缝，行内缝仍可用', () => {
+    const inside = gap();
+    const after = gap();
+    const items = [char('汉'), char('，'), inside, char('字'), after];
+    assert.deepEqual(candidate(items, 3), { interiorGaps: [inside.el], trailingGaps: [after.el] });
   });
 
-  it('推完没有留下字：推出缝为空', function () {
-    var openBefore = gapEl();
-    var items = [
-      { type: 'char', ch: '「' },
-      { type: 'gap', el: openBefore },
-      { type: 'char', ch: '（' },
-    ];
-    var gaps = collectLineEndHangGaps(items, { startIndex: 0, endIndex: 2 }, 2, -1);
-    assert.deepEqual(gaps.interiorGaps, [openBefore]);
-    assert.deepEqual(gaps.pushGaps, []);
+  it('推完没有留下字时没有可调缝', () => {
+    const before = gap();
+    const items = [char('「'), before, char('（')];
+    assert.deepEqual(candidate(items, 2).interiorGaps, [before.el]);
+    assert.deepEqual(candidate(items, -1).interiorGaps, []);
   });
 
-  it('连写已删缝：行尾没有缝就不进抽缝', function () {
-    var items = [
-      { type: 'char', ch: '汉' },
-      { type: 'char', ch: '」' },
-      { type: 'char', ch: '。' },
-    ];
-    var gaps = collectLineEndHangGaps(items, { startIndex: 0, endIndex: 1 }, 1);
-    assert.deepEqual(gaps.pullGaps, []);
-    assert.deepEqual(gaps.pushGaps, []);
+  it('连写已删的缝不会重建', () => {
+    const items = [char('汉'), char('」'), char('。')];
+    for (const last of [1, 2]) assert.deepEqual(candidate(items, last).interiorGaps, []);
   });
 
-  it('锁死的缝不进抽缝', function () {
-    var interior = gapEl();
-    var lockedBefore = gapEl({ 'data-ts-line-end-gap': '1' });
-    var items = [
-      { type: 'char', ch: '汉' },
-      { type: 'char', ch: '，' },
-      { type: 'gap', el: interior },
-      { type: 'char', ch: '字' },
-      { type: 'gap', el: lockedBefore },
-      { type: 'char', ch: '。' },
-    ];
-    var gaps = collectLineEndHangGaps(items, { startIndex: 0, endIndex: 5 }, 5, 5);
-    assert.deepEqual(gaps.pullGaps, [interior]);
-    assert.deepEqual(gaps.pushGaps, [interior]);
+  it('行首、原行尾已锁的缝和新行尾需要锁住的前缝都不能用', () => {
+    const inside = gap();
+    const before = gap();
+    const items = [char('「'), gap('data-ts-line-start-open-gap'), char('汉'), char('，'), inside,
+      char('字'), gap('data-ts-line-end-gap'), char('下'), before, char('。')];
+    assert.deepEqual(candidate(items, 9, new Set([before.el])).interiorGaps, [inside.el]);
   });
 });

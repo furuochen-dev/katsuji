@@ -9,7 +9,7 @@ import {
   DEFAULT_NO_LINE_START,
   rebuildPunctSets,
 } from '../text/punctuation-rules.js';
-import { isVerticalWritingMode } from './flow.js';
+import { writingModeOf } from './flow.js';
 
 function removeChars(str, toRemove) {
   var drop = Object.create(null);
@@ -107,7 +107,7 @@ function applyResolvedPunct() {
 export function applyPunctForElement(el) {
   applyResolvedFrom({
     jisStrict: punctConfig.jisStrict,
-    vertical: !!(punctConfig.vertical || isVerticalWritingMode(el)),
+    vertical: !!(punctConfig.vertical || writingModeOf(el).startsWith('vertical-')),
     rotateColon: punctConfig.rotateColon,
     punctAlign: punctConfig.punctAlign,
     comboCenterPunct: punctConfig.comboCenterPunct,

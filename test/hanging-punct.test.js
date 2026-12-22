@@ -57,11 +57,17 @@ describe('悬挂选项', function () {
 
   it('可关缩进左挂；未写 hangLeftIndent 在打开时为 true', function () {
     assert.equal(resolveHangingPunctuation({ hangRight: 'stops', hangLeftIndent: false }).hangLeftIndent, false);
-    assert.equal(resolveHangingPunctuation({ hangLeft: true }).hangLeftIndent, true);
+    assert.deepEqual(resolveHangingPunctuation({ hangLeft: true }), {
+      hangLeft: true, hangLeftIndent: true, hangRight: 'none',
+    });
+    assert.deepEqual(resolveHangingPunctuation({ hangLeftIndent: true }), {
+      hangLeft: false, hangLeftIndent: true, hangRight: 'none',
+    });
+    assert.deepEqual(resolveHangingPunctuation({}), resolveHangingPunctuation(false));
   });
 });
 
-describe('2′ 沟：现有 padding 上再加 0.5em', function () {
+describe('2′ 关闭取整时在现有 padding 上再加 0.5em', function () {
   it('开启悬挂时左右都加 0.5em；全关不加', function () {
     assert.deepEqual(hangingPadPlan({ hangLeft: false, hangRight: 'stops' }), {
       start: true,
@@ -133,6 +139,17 @@ describe('第 5 步基数：可悬挂 ±1，否则 ±0.5', function () {
     var b = computeLineEndBases(['汉'], ['。', '下'], { hangRight: 'stops' });
     var amt = hangAmountsEm(8, 8, b.pullBaseEm, b.pushBaseEm);
     assert.equal(amt.pullAmountEm, 0);
+  });
+
+  it('现有正文已放下，零增宽的悬挂不为试排余量压缩正文', function () {
+    const available = 128.5 / 18.5;
+    const free = hangAmountsEm(7, available, 0, 1);
+    assert.equal(free.pullAmountEm, 0);
+    assert.equal(hangAmountsEm(7, available, -0.01, 1).pullAmountEm, 0);
+    assert.equal(hangAmountsEm(7, 7.5, 0, 1).pullAmountEm, -0.5);
+    const half = hangAmountsEm(7, available, 0.5, 1);
+    assert.ok(half.pullAmountEm > 0.5);
+    assert.equal(free.pushAmountEm, half.pushAmountEm);
   });
 
   it('正文框 27、抽 」。：基数 0.5，压入 0.5', function () {

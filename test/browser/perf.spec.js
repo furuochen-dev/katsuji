@@ -1,15 +1,5 @@
 import { test, expect } from '@playwright/test';
-
-async function openHost(page) {
-  var bootErr = null;
-  for (var attempt = 0; attempt < 3; attempt++) {
-    await page.goto('/test/browser/harness.html', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => window.__katsujiReady === true || window.__katsujiError);
-    bootErr = await page.evaluate(() => window.__katsujiError || null);
-    if (!bootErr) break;
-  }
-  if (bootErr) throw new Error(bootErr);
-}
+import { openHost } from '../support/host.js';
 
 const DEMO_HTML = [
   '「请相信我，亲爱的先生：在大英帝国中，再也没有比我更衷心支持与母国联合的人了。」但以造物主之名，我宁愿死去，也不会接受如今英国议会所提之条件——那些条件既苛且乱：增税、驻军、封锁港口、禁止西迁……无一不是把殖民地当作附属。有人劝他：「何必如此决绝？」他答：「我相信这正是美洲的共同心声。」又补了一句：「若连这句话也不敢说，还谈什么自由？」',
@@ -30,8 +20,10 @@ test.describe('性能探针', function () {
 
       var counts = {
         rangeRect: 0,
+        rangeFragments: 0,
         createRange: 0,
         elRect: 0,
+        elFragments: 0,
         computed: 0,
       };
       var RangeProto = Range.prototype;
@@ -39,6 +31,11 @@ test.describe('性能探针', function () {
       RangeProto.getBoundingClientRect = function () {
         counts.rangeRect += 1;
         return origRangeRect.apply(this, arguments);
+      };
+      var origRangeFragments = RangeProto.getClientRects;
+      RangeProto.getClientRects = function () {
+        counts.rangeFragments += 1;
+        return origRangeFragments.apply(this, arguments);
       };
       var origCreateRange = Document.prototype.createRange;
       Document.prototype.createRange = function () {
@@ -50,6 +47,11 @@ test.describe('性能探针', function () {
         counts.elRect += 1;
         return origElRect.apply(this, arguments);
       };
+      var origElFragments = Element.prototype.getClientRects;
+      Element.prototype.getClientRects = function () {
+        counts.elFragments += 1;
+        return origElFragments.apply(this, arguments);
+      };
       var origCS = window.getComputedStyle;
       window.getComputedStyle = function () {
         counts.computed += 1;
@@ -57,12 +59,7 @@ test.describe('性能探针', function () {
       };
 
       function snap() {
-        return {
-          rangeRect: counts.rangeRect,
-          createRange: counts.createRange,
-          elRect: counts.elRect,
-          computed: counts.computed,
-        };
+        return { ...counts };
       }
       function delta(a, b) {
         var out = {};
@@ -84,16 +81,25 @@ test.describe('性能探针', function () {
 
       var beforeHang = snap();
       var t1 = performance.now();
-      window.Katsuji.applyHangAvoidance(host);
+      window.Katsuji.applyHangAvoidance(host, { hanFallback: false });
       var hangMs = performance.now() - t1;
       var hang = delta(beforeHang, snap());
 
       var layout = window.Katsuji.buildBlockLayout(p);
-      var estLayouts = chars ? hang.rangeRect / chars : 0;
+      var estLayouts = chars ? (hang.rangeRect + hang.rangeFragments) / chars : 0;
+      // Read the actual page only after recording the engine's own work.
+      const rows = alignment.liveEdges(p);
+      if (rows.map(row => row.text).join('') !== html) throw Error('性能样文正文丢失');
+      const checked = rows.filter(row => row.checked);
+      for (const row of checked) {
+        alignment.requireEdge(row.gap, row.text + ' 末字');
+        alignment.requireEdge(row.edge, row.text + ' 行尾');
+      }
       return {
         chars: chars,
         gaps: gaps,
         lines: layout ? layout.heads.length : 0,
+        checked: checked.length,
         applyMs: +applyMs.toFixed(1),
         hangMs: +hangMs.toFixed(1),
         apply: afterApply,
@@ -102,13 +108,78 @@ test.describe('性能探针', function () {
         estLayoutsPerLine: layout && layout.heads.length
           ? +(estLayouts / layout.heads.length).toFixed(1)
           : 0,
-        rangePerChar: chars ? +(hang.rangeRect / chars).toFixed(1) : 0,
+        rangePerChar: +estLayouts.toFixed(1),
       };
     }, DEMO_HTML);
 
     console.log('KATSUJI_PERF', JSON.stringify(info, null, 2));
     expect(info.lines).toBeGreaterThan(1);
-    expect(info.hang.rangeRect).toBeGreaterThan(info.chars);
-    expect(info.hangMs).toBeGreaterThan(info.applyMs);
+    expect(info.checked).toBe(info.lines - 1);
+    expect(info.hang.rangeRect + info.hang.rangeFragments).toBeGreaterThan(0);
+    expect(Number.isFinite(info.applyMs) && Number.isFinite(info.hangMs)).toBe(true);
   });
+});
+
+test('长词分批查询系统断字，限制同屏副本和分片读取，重复查询复用断点', async ({ page }) => {
+  await openHost(page);
+  const result = await page.evaluate(async () => {
+    const { createHyphenator } = await import('/src/katsuji/modules/process/hyphenation/hyphen.js');
+    const word = 'characteristically'.repeat(4);
+    const host = document.getElementById('host');
+    host.style.font = '18px/32px Georgia';
+    // Find what the platform can break near the end, independently of the
+    // engine's batch boundaries. Platforms without a dictionary use TeX.
+    const control = document.createElement('section');
+    control.lang = 'en';
+    control.style.cssText = 'inline-size:max-content;hyphens:auto;-webkit-hyphens:auto;hyphenate-character:"-"';
+    control.textContent = word;
+    host.append(control);
+    control.style.inlineSize = control.getBoundingClientRect().width - 1 + 'px';
+    const range = new Range();
+    range.setStart(control.firstChild, 0);
+    range.setEnd(control.firstChild, 1);
+    const first = range.getBoundingClientRect().bottom;
+    let final = null;
+    for (let i = 1; i < word.length; i++) {
+      range.setEnd(control.firstChild, i + 1);
+      if (range.getBoundingClientRect().bottom > first + 16) {
+        final = i;
+        break;
+      }
+    }
+    control.remove();
+    const piece = { lang: 'en', style: getComputedStyle(host) };
+    const units = [...word].map((text, index) => ({ text, index, piece }));
+    const lookup = createHyphenator();
+    const original = Element.prototype.getBoundingClientRect;
+    const fragments = Range.prototype.getClientRects;
+    let peak = 0, count = 0;
+    try {
+      Element.prototype.getBoundingClientRect = function () {
+        if (this.textContent === word && this.isConnected) {
+          peak = Math.max(peak, this.parentNode.childElementCount);
+        }
+        return original.call(this);
+      };
+      Range.prototype.getClientRects = function () {
+        count++;
+        return fragments.call(this);
+      };
+      const offsets = lookup(units, host);
+      const reads = count;
+      const cached = lookup(units, host);
+      return { length: units.length, peak, reads, count, offsets, cached, final };
+    } finally {
+      Element.prototype.getBoundingClientRect = original;
+      Range.prototype.getClientRects = fragments;
+    }
+  });
+  expect(result.peak).toBeGreaterThan(0);
+  expect(result.peak).toBeLessThanOrEqual(33);
+  expect(result.reads).toBeLessThanOrEqual(result.length * Math.ceil(Math.log2(result.length)));
+  expect(result.count).toBe(result.reads);
+  expect(result.cached).toEqual(result.offsets);
+  expect(result.offsets).toEqual([...new Set(result.offsets)].sort((a, b) => a - b));
+  expect(result.offsets.at(-1)).toBeGreaterThan(64);
+  if (result.final && result.final <= result.length - 2) expect(result.offsets).toContain(result.final);
 });

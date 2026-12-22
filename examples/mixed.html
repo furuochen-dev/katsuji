@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Katsuji 中西文混排</title>
+<link rel="stylesheet" href="../src/katsuji/styles/katsuji.css">
+<style>
+  :root { color-scheme: light; background: #f2eee6; color: #29231f; }
+  body { margin: 0 auto; max-width: 1180px; padding: 2.8rem 2rem 3rem; font: 16px/1.5 system-ui, sans-serif; }
+  header { border-bottom: 1px solid #c1ac97; padding-bottom: 1rem; margin-bottom: 1.2rem; }
+  h1 { margin: 0; font: 600 2.1rem/1.2 "Songti SC", "Noto Serif CJK SC", serif; }
+  .controls { display: flex; gap: 1.4rem; align-items: center; flex-wrap: wrap; margin-top: 1rem; }
+  label { display: inline-flex; align-items: center; gap: .5rem; }
+  input { accent-color: #912e26; }
+  select { font: inherit; color: inherit; background: #fffcf6; border: 1px solid #c1ac97; border-radius: .25rem; padding: .2rem .5rem; }
+  .gallery { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.2rem; align-items: start; }
+  section { position: relative; background: #fffcf6; border: 1px solid #d7cabb; padding: 1rem 1.25rem 1.25rem; min-inline-size: 0; overflow: auto; }
+  h2 { font-size: 0.85rem; font-weight: 650; color: #912e26; margin: 0 0 .7rem; }
+  .paper { --measure: 380px; font: 21px/1.8 Georgia, "Songti SC", "Noto Serif CJK SC", serif; }
+  .paper p { inline-size: min(100%, var(--measure)); margin: 0 0 .75em; box-sizing: border-box; overflow-wrap: anywhere; }
+  .paper p:last-child { margin: 0; }
+  a { color: #573d72; text-decoration-color: #967ba8; text-underline-offset: 0.16em; }
+  .vertical { display: flex; justify-content: flex-end; }
+  .vertical .paper { writing-mode: vertical-rl; }
+  .vertical p { inline-size: var(--measure); max-block-size: 410px; }
+  .upright { text-orientation: upright; }
+  .small-caps { font-variant-caps: small-caps; }
+  .combine { text-combine-upright: all; }
+  .guides { position: absolute; inset: 0; pointer-events: none; }
+  .shortfall-line { position: absolute; background: #b53216; }
+  .guide { position: absolute; border-inline-start: 1px dashed #9b4c47; }
+  .guide.vertical-guide { border: 0; border-block-start: 1px dashed #9b4c47; }
+  .shortfall { position: absolute; pointer-events: auto; cursor: help; color: #912e26; background: #fffcf6; font: 11px/1.2 monospace; }
+  .shortfall.unfilled { background: #912e26; color: white; padding-inline: .25em; }
+  .dense { font-family: "Times New Roman", "Hiragino Mincho ProN", serif; }
+  @media (max-width: 750px) {
+    body { padding: 1.75rem 1rem; }
+    .gallery { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+<header>
+  <h1>Katsuji 中西文混排</h1>
+  <div class="controls">
+    <label>断行策略
+      <select id="strategy">
+        <option value="auto">自动</option>
+        <option value="local">逐行挤推</option>
+        <option value="optimal">整段寻优</option>
+      </select>
+    </label>
+    <label><input id="hang" type="checkbox"> 标点悬挂</label>
+    <label><input id="snap" type="checkbox" checked> 整数 em 行长</label>
+    <label><input id="show-guides" type="checkbox"> 行尾实测</label>
+    <label for="measure">栏宽 <input type="range" id="measure" min="160" max="460" step="10" value="380"><output id="pixels">380 px</output></label>
+  </div>
+</header>
+<main class="gallery">
+  <section>
+    <h2>正文 · 比例西文与汉字</h2>
+    <div class="paper"><p lang="zh-Hans">在排字房里，<span lang="en">the letterpress holds its rhythm</span>。读者先看见成行的文字，再留意到字体：从 <span lang="en">Garamond</span> 到宋体，从「紧密」到克制的留白。若版心变窄，<span lang="en">typography and legibility go together</span>。</p>
+      <p style="text-indent: 2em; text-align: justify">「所谓<a href="#words" lang="en">visual continuity</a>，」她说，「就是读到中英切换处，也不会忽然慢下来。」这行由作者设为两端对齐。</p></div>
+  </section>
+  <section id="words">
+    <h2>词距 · 数值 · 软连字符</h2>
+    <div class="paper dense"><p>书页扩大至50%，采样提高到 −1,200.50%，图表最多占 35 %。说明写成 <span lang="en">“alpha, beta, gamma, and delta.”</span> 然后回到正文。</p>
+      <p>字偶距比如 <em lang="en">AV, office, affine</em>。窄栏需要断字时，试试带标记的 <a href="#words" lang="en">inter&shy;oper&shy;ability</a> 和普通的 <span lang="en">characteristically regular spacing</span>。</p></div>
+  </section>
+  <section>
+    <h2>原有行内结构 · 注音 · 显式换行</h2>
+    <div class="paper"><p lang="ja">「<ruby>活字<rt>かつじ</rt></ruby>」の <em lang="en">type specimen</em> を見る。<br>これは<jukugo><ruby>熟<rt>じゅく</rt></ruby><ruby>語<rt>ご</rt></ruby></jukugo>、これは <span class="small-caps" lang="en">small caps</span>。<br>詳しくは <a href="#words" lang="en">Typography Collection</a> をご覧ください。</p>
+      <p lang="ja">空白は字間に無造作に入れず、読み手の視線を静かに導く。</p></div>
+  </section>
+  <section>
+    <h2>竖排 · 侧转 · 直立 · 纵中横</h2>
+    <div class="vertical"><div class="paper"><p>照片由 <span lang="en">a local archive</span> 授权。档案<span class="combine">12</span>% 中，有三组标记为<span class="upright">ABC</span>，可同旧版 <span lang="en">letterpress prints</span> 对照。</p></div></div>
+  </section>
+</main>
+<script type="module">
+  import Katsuji from '../src/katsuji/index.js';
+
+  const gallery = document.querySelector('.gallery');
+  const measure = document.querySelector('#measure');
+  const strategy = document.querySelector('#strategy');
+  const hang = document.querySelector('#hang');
+  const snap = document.querySelector('#snap');
+  const showGuides = document.querySelector('#show-guides');
+  // Keep each overlay in the same scroll container as its text.
+  const overlays = [...gallery.querySelectorAll('section')].map(section => {
+    const guides = document.createElement('div');
+    guides.className = 'guides';
+    guides.setAttribute('aria-hidden', 'true');
+    section.appendChild(guides);
+    return guides;
+  });
+  const paper = [...document.querySelectorAll('.paper')];
+  const params = new URLSearchParams(location.search);
+  if (params.has('width')) measure.value = params.get('width');
+  if ([...strategy.options].some(option => option.value === params.get('strategy'))) {
+    strategy.value = params.get('strategy');
+  }
+  for (const [name, control] of Object.entries({ hang, snap, guides: showGuides })) {
+    if (params.has(name)) control.checked = params.get(name) === '1';
+  }
+
+  function updateGuides() {
+    for (const overlay of overlays) overlay.replaceChildren();
+    if (!showGuides.checked) return;
+    for (const paragraph of gallery.querySelectorAll('.paper p')) {
+      const guides = paragraph.closest('section').querySelector('.guides');
+      const origin = guides.getBoundingClientRect();
+      const bounds = paragraph.getBoundingClientRect();
+      const css = getComputedStyle(paragraph);
+      const vertical = css.writingMode.startsWith('vertical');
+      const inset = parseFloat(css.paddingInlineEnd) + parseFloat(css.borderInlineEndWidth);
+      const rail = document.createElement('div');
+      rail.className = vertical ? 'guide vertical-guide' : 'guide';
+      const x = (vertical ? bounds.left : bounds.right - inset) - origin.left;
+      const y = (vertical ? bounds.bottom - inset : bounds.top) - origin.top;
+      rail.style.left = x + 'px';
+      rail.style.top = y + 'px';
+      rail.style[vertical ? 'width' : 'height'] = (vertical ? bounds.width : bounds.height) + 'px';
+      guides.appendChild(rail);
+
+      const rows = Katsuji.measureBlockVisualLines(paragraph).lines;
+      for (const { renderedResidual: distance, endRect: rect } of rows) {
+        if (distance == null || !rect) continue;
+        const label = document.createElement('span');
+        label.className = 'shortfall';
+        const unfilled = Math.abs(distance) >= 0.05;
+        label.textContent = unfilled ? distance.toFixed(1) : distance === 0 ? '0' : '≈0';
+        label.title = distance + ' px';
+        label.dataset.residual = String(distance);
+        if (unfilled) {
+          label.classList.add('unfilled');
+          const line = document.createElement('i');
+          line.className = 'shortfall-line';
+          line.style.left = (vertical ? rect.left - origin.left : x - Math.max(0, distance)) + 'px';
+          line.style.top = (vertical ? y - Math.max(0, distance) : rect.bottom - origin.top - 2) + 'px';
+          line.style.width = (vertical ? 2 : Math.abs(distance)) + 'px';
+          line.style.height = (vertical ? Math.abs(distance) : 2) + 'px';
+          guides.appendChild(line);
+        }
+        label.style.left = (vertical ? rect.left - origin.left : x + inset + 4) + 'px';
+        label.style.top = (vertical ? y + inset + 4 : rect.bottom - origin.top - 10) + 'px';
+        guides.appendChild(label);
+      }
+    }
+  }
+
+  let frame;
+  function schedule() {
+    window.__typesetReady = false;
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      document.querySelector('#pixels').value = measure.value + ' px';
+      for (const block of paper) block.style.setProperty('--measure', measure.value + 'px');
+      Katsuji.applyHangAvoidance(gallery, {
+        lineBreakStrategy: strategy.value,
+        snapToEm: snap.checked,
+        hanFallback: false,
+        hangingPunctuation: hang.checked,
+      });
+      updateGuides();
+      window.__typesetReady = true;
+      window.visualLines = () => [...gallery.querySelectorAll('p')].map(p => Katsuji.measureBlockVisualLines(p).lines);
+      window.plannedLines = () => [...gallery.querySelectorAll('p')].map(Katsuji.measurePlannedLines);
+    });
+  }
+
+  Katsuji.apply(gallery);
+  for (const control of [measure, strategy, hang, snap]) control.addEventListener('input', schedule);
+  showGuides.addEventListener('input', updateGuides);
+  window.addEventListener('resize', schedule);
+  document.fonts.addEventListener('loadingdone', schedule);
+  document.fonts.ready.then(schedule);
+</script>
+</html>

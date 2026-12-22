@@ -1,18 +1,10 @@
 import { test, expect } from '@playwright/test';
-
-async function openHost(page) {
-  var bootErr = null;
-  for (var attempt = 0; attempt < 3; attempt++) {
-    await page.goto('/test/browser/harness.html', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => window.__katsujiReady === true || window.__katsujiError);
-    bootErr = await page.evaluate(() => window.__katsujiError || null);
-    if (!bootErr) break;
-  }
-  if (bootErr) throw new Error(bootErr);
-}
+import { requireEdge } from '../support/alignment.js';
+import { verifySourceIndentation } from '../support/indentation.js';
+import { openExactHost, openHost } from '../support/host.js';
 
 async function openVerticalHost(page, heightEm) {
-  await openHost(page);
+  await openExactHost(page);
   await page.evaluate((em) => {
     var host = document.getElementById('host');
     host.style.width = 'auto';
@@ -149,60 +141,47 @@ test.describe('竖排：只设 writing-mode', function () {
     expect(n).toBeGreaterThan(1);
   });
 
-  test('打开悬挂：行头行尾侧各 +0.5em，。推出，半角盒走 inline-size', async function ({ page }) {
+  test('悬挂沟两侧各半字，有可调缝时正文和句号齐边，密排行如实报缺口', async ({ page }) => {
     await openVerticalHost(page, 8.5);
-    await page.evaluate(() => {
-      var host = document.getElementById('host');
-      host.innerHTML = '';
-      var p = document.createElement('p');
-      p.textContent = '一二三四五六七。八九十一二三四五六七八九十abcdefghij';
-      host.appendChild(p);
-      window.Katsuji.apply(host);
-      window.Katsuji.applyHangAvoidance(host, {
-        hangingPunctuation: { hangRight: 'stops' },
-      });
-    });
-    var info = await page.evaluate(() => {
-      var p = document.querySelector('#host p');
-      var fs = parseFloat(getComputedStyle(p).fontSize) || 16;
-      var padStart = parseFloat(getComputedStyle(p).getPropertyValue('padding-inline-start')) / fs;
-      var padEnd = parseFloat(getComputedStyle(p).getPropertyValue('padding-inline-end')) / fs;
-      var end = p.querySelector('[data-ts-hang-end]');
-      var half = p.querySelector('span.ts-half-punct');
-      var layout = window.Katsuji.buildBlockLayout(p);
-      var lines = window.Katsuji.measureBlockVisualLines(p).lines;
-      var L = 0;
-      for (var i = 0; i < lines.length; i++) {
-        if (/。$/.test((lines[i].text || '').replace(/\s+$/, ''))) {
-          L = i;
-          break;
+    const results = await page.evaluate(() => {
+      const host = document.getElementById('host');
+      const samples = [];
+      for (const mode of ['vertical-rl', 'vertical-lr', 'sideways-rl', 'sideways-lr']) {
+        host.style.writingMode = mode;
+        for (const flexible of [false, true]) {
+          const p = document.createElement('p');
+          const prefix = (flexible ? '一，' : '一二') + '三四五六七。';
+          p.textContent = prefix + '八九十一二三四五六七八九十天地玄黃宇宙洪荒日月';
+          host.replaceChildren(p);
+          Katsuji.apply(host);
+          Katsuji.applyHangAvoidance(host, { hangingPunctuation: { hangRight: 'stops' }, hanFallback: false });
+          const css = getComputedStyle(p);
+          const em = parseFloat(css.fontSize);
+          const end = p.querySelector('[data-ts-hang-end]');
+          const rows = alignment.squareEdges(p);
+          samples.push({
+            mode, prefix, flexible, rows, em, start: parseFloat(css.paddingInlineStart), end: parseFloat(css.paddingInlineEnd),
+            inlineSize: end.style.inlineSize, width: end.style.width, hangMar: end.style.marginInlineEnd,
+            size: end.getBoundingClientRect().height,
+          });
         }
       }
-      var leftoverEm = layout && lines[L] ? window.Katsuji.blockLineMaxEm(layout, L) - lines[L].lineVisualEm : 0;
-      var halfCs = half ? getComputedStyle(half) : null;
-      return {
-        padStart: padStart,
-        padEnd: padEnd,
-        hung: !!(end && (end.textContent || '').indexOf('。') >= 0),
-        hangMar: end ? end.style.getPropertyValue('margin-inline-end') : '',
-        inlineSize: half ? half.style.getPropertyValue('inline-size') : '',
-        width: half ? half.style.width : '',
-        computedInlinePx: halfCs ? parseFloat(halfCs.getPropertyValue('inline-size')) || 0 : 0,
-        leftoverEm: leftoverEm,
-        fs: fs,
-        lines: lines.length,
-      };
+      return samples;
     });
-    expect(info.padStart).toBeCloseTo(0.5, 2);
-    expect(info.padEnd).toBeCloseTo(0.5, 2);
-    expect(info.hung).toBe(true);
-    expect(info.hangMar).toBe('-0.5em');
-    expect(info.inlineSize).toBe('0.5em');
-    expect(info.width).toBe('');
-    expect(info.computedInlinePx).toBeCloseTo(info.fs * 0.5, 0);
-    expect(info.leftoverEm).toBeGreaterThan(0.2);
-    expect(info.leftoverEm).toBeLessThan(0.7);
-    expect(info.lines).toBeGreaterThan(1);
+    expect(results).toHaveLength(8);
+    for (const sample of results) {
+      const { mode, flexible, prefix, rows, em } = sample;
+      const key = mode + ' ' + prefix;
+      expect(rows.length, key).toBeGreaterThan(1);
+      expect(rows[0], key).toMatchObject({ text: prefix, checked: true, hang: true });
+      expect(rows[1].text[0], key).toBe('八');
+      expect(sample.inlineSize, key).toBe('0.5em');
+      expect(sample.hangMar, key).toBe('-0.5em');
+      expect(sample.width, key).toBe('');
+      for (const value of [sample.start, sample.end, sample.size]) requireEdge(value, key + ' 半字', em / 2);
+      if (flexible) requireEdge(rows[0].gap, key);
+      else expect(rows[0].gap, key).toBeGreaterThan(1);
+    }
   });
 
   test('熟语探针在竖排下能量到合成宽', async function ({ page }) {
@@ -228,44 +207,21 @@ test.describe('竖排：只设 writing-mode', function () {
       return {
         probe: probe,
         merged: !!merged,
+        first: alignment.liveEdges(p)[0],
         vertical: !!(layout && layout.flow && layout.flow.vertical),
         lines: layout ? layout.heads.length : 0,
       };
     });
     expect(info.vertical).toBe(true);
     expect(info.probe).toBeGreaterThan(0);
-    expect(info.merged || info.lines >= 1).toBe(true);
+    expect(info.merged).toBe(true);
+    expect(info.lines).toBeGreaterThan(1);
+    expect(info.first.checked).toBe(true);
+    requireEdge(info.first.gap, '竖排熟语合成后正文末边');
   });
 
-  test('源码缩进空白不把竖排段首行量肥，多段第一行也撑', async function ({ page }) {
+  test('竖排源码缩进不占位，密排行保留原宽，有标点空的行齐底', async function ({ page }) {
     await openVerticalHost(page, 16);
-    var info = await page.evaluate(() => {
-      var host = document.getElementById('host');
-      host.innerHTML =
-        '\n      <p>\n        甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥甲乙丙丁戊己庚辛壬癸，后面还有汉字汉字汉字汉字汉字汉字。\n      </p>\n      <p>\n        子丑寅卯辰巳午未申酉戌亥甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉，后面还有汉字汉字汉字汉字汉字汉字。\n      </p>\n    ';
-      window.Katsuji.apply(host);
-      window.Katsuji.applyHangAvoidance(host);
-      var blocks = host.querySelectorAll('p');
-      var out = [];
-      for (var b = 0; b < blocks.length; b++) {
-        var layout = window.Katsuji.buildBlockLayout(blocks[b]);
-        var m = window.Katsuji.measureBlockVisualLines(blocks[b]);
-        if (!layout || !m.lines.length) continue;
-        out.push({
-          leftover0: +(window.Katsuji.blockLineMaxEm(layout, 0) - m.lines[0].lineVisualEm).toFixed(3),
-          overfull0: m.lines[0].lineVisualEm - layout.maxEm,
-          lines: m.lines.length,
-          vertical: !!(layout.flow && layout.flow.vertical),
-        });
-      }
-      return out;
-    });
-    expect(info.length).toBe(2);
-    info.forEach(function (block) {
-      expect(block.vertical).toBe(true);
-      expect(block.lines).toBeGreaterThan(1);
-      expect(block.overfull0).toBeLessThan(0.35);
-      expect(Math.abs(block.leftover0)).toBeLessThan(0.25);
-    });
+    await verifySourceIndentation(page);
   });
 });
